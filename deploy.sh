@@ -384,20 +384,24 @@ info "创建 systemd 服务: ${SYSTEMD_FILE}"
 cat > "$SYSTEMD_FILE" <<EOF
 [Unit]
 Description=RTL8188EUS WiFi auto-connect (${WIFI_IFACE})
-After=network-pre.target systemd-udevd.service
-Before=network.target
 Wants=network-pre.target
+After=network-pre.target systemd-udevd.service local-fs.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStartPre=-/bin/mkdir -p /var/run/wpa_supplicant
+TimeoutStartSec=180
 ExecStartPre=-/sbin/modprobe 8188eu
+# 等待 USB WiFi 网卡枚举完成 (最长 60 秒), 避免开机时接口未就绪导致失败
+ExecStartPre=/bin/sh -c 'i=0; while [ \$i -lt 60 ]; do [ -e /sys/class/net/${WIFI_IFACE} ] && exit 0; i=\$((i+1)); sleep 1; done; echo "${WIFI_IFACE} not found" >&2; exit 1'
+ExecStartPre=-/bin/mkdir -p /var/run/wpa_supplicant
 ExecStartPre=-/sbin/ip link set ${WIFI_IFACE} up
 ExecStart=/sbin/wpa_supplicant -B -i ${WIFI_IFACE} -c ${WPA_CONF} -D ${WPA_DRV_FROM_CONF} -f ${WPA_LOG}
-ExecStartPost=/bin/sleep 5
+# 等待关联完成 (最长 30 秒) 再发起 DHCP, 代替固定 sleep
+ExecStartPost=-/bin/sh -c 'i=0; while [ \$i -lt 30 ]; do wpa_cli -i ${WIFI_IFACE} status 2>/dev/null | grep -q "wpa_state=COMPLETED" && exit 0; i=\$((i+1)); sleep 1; done; exit 0'
 ExecStartPost=-/sbin/dhclient -1 -timeout 30 ${WIFI_IFACE}
-ExecStartPost=/bin/sleep 2
 ExecStartPost=${ROUTE_SCRIPT}
 ExecStop=-/sbin/dhclient -r ${WIFI_IFACE}
 ExecStop=-/sbin/ip link set ${WIFI_IFACE} down

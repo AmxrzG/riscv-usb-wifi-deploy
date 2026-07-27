@@ -1,19 +1,23 @@
 [Unit]
 Description=RTL8188EUS WiFi auto-connect
-After=network-pre.target systemd-udevd.service
-Before=network.target
 Wants=network-pre.target
+After=network-pre.target systemd-udevd.service local-fs.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStartPre=-/bin/mkdir -p /var/run/wpa_supplicant
+TimeoutStartSec=180
 ExecStartPre=-/sbin/modprobe 8188eu
+# 等待 USB WiFi 网卡枚举完成 (最长 60 秒), 避免开机时接口未就绪导致失败
+ExecStartPre=/bin/sh -c 'i=0; while [ $i -lt 60 ]; do [ -e /sys/class/net/wlan0 ] && exit 0; i=$((i+1)); sleep 1; done; echo "wlan0 not found" >&2; exit 1'
+ExecStartPre=-/bin/mkdir -p /var/run/wpa_supplicant
 ExecStartPre=-/sbin/ip link set wlan0 up
 ExecStart=/sbin/wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/wpa_wifi.conf -D wext -f /var/log/wpa_wifi.log
-ExecStartPost=/bin/sleep 5
+# 等待关联完成 (最长 30 秒) 再发起 DHCP, 代替固定 sleep
+ExecStartPost=-/bin/sh -c 'i=0; while [ $i -lt 30 ]; do wpa_cli -i wlan0 status 2>/dev/null | grep -q "wpa_state=COMPLETED" && exit 0; i=$((i+1)); sleep 1; done; exit 0'
 ExecStartPost=-/sbin/dhclient -1 -timeout 30 wlan0
-ExecStartPost=/bin/sleep 2
 ExecStartPost=/usr/local/bin/wifi-route-setup.sh
 ExecStop=-/sbin/dhclient -r wlan0
 ExecStop=-/sbin/ip link set wlan0 down
