@@ -1,0 +1,16 @@
+# Driver source (users clone from upstream)
+rtl8188eus/
+rtl8188eus_src/
+rtl8188eu_src/
+*.zip
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

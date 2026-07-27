@@ -1,0 +1,462 @@
+#!/bin/bash
+# ============================================================
+# WiFi 一键部署脚本 — RISC-V Linux 板卡
+# 功能: 一条命令完成 WiFi 驱动加载 → 连接 → 开机自启
+# 用法: sudo ./deploy.sh <SSID> <PSK>
+# 示例: sudo ./deploy.sh MyWiFi MyPass
+# ============================================================
+
+set -Eeuo pipefail
+trap 'err "Error at line $LINENO (exit $?)"' ERR
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "${SCRIPT_DIR}/lib/wifi_common.sh"
+
+require_root
+
+# --- 参数 (必填) ---
+SSID="${1:?用法: sudo $0 <SSID> <PSK>}"
+PSK="${2:?用法: sudo $0 <SSID> <PSK>}"
+
+# --- 路径常量 ---
+WPA_CONF="/etc/wpa_supplicant/wpa_wifi.conf"
+WPA_LOG="/var/log/wpa_wifi.log"
+SYSTEMD_SERVICE="wifi-rtl8188eu"
+SYSTEMD_FILE="/etc/systemd/system/${SYSTEMD_SERVICE}.service"
+ROUTE_SCRIPT="/usr/local/bin/wifi-route-setup.sh"
+WPA_DRIVER_CONF="/etc/wifi-driver.conf"
+
+echo -e "${CYAN}==========================================${NC}"
+echo -e "${CYAN}  WiFi 一键部署 — RISC-V Linux${NC}"
+echo -e "${CYAN}==========================================${NC}"
+echo -e "  目标 SSID: ${GREEN}${SSID}${NC}"
+echo -e "  密码:      ${GREEN}${PSK//?/***}${NC}"
+
+# ============================================================
+# 步骤 1: 检查/加载 8188eu 驱动
+# ============================================================
+step "1/10 — 检查 8188eu 驱动"
+
+LSMOD_CACHE=$(lsmod 2>/dev/null)
+if echo "$LSMOD_CACHE" | grep -q 8188eu; then
+    ok "8188eu 驱动已加载"
+else
+    info "8188eu 驱动未加载, 尝试 modprobe ..."
+    if modprobe 8188eu 2>/dev/null; then
+        ok "8188eu 驱动加载成功"
+    else
+        warn "modprobe 失败, 尝试 insmod ..."
+        KO_FILE=$(find /lib/modules/$(uname -r) -name "8188eu.ko*" 2>/dev/null | head -1)
+        if [ -n "$KO_FILE" ]; then
+            if insmod "$KO_FILE" 2>/dev/null; then
+                ok "insmod ${KO_FILE} 成功"
+            else
+                die "insmod 也失败, 请确认驱动已编译安装"
+            fi
+        else
+            die "找不到 8188eu.ko, 请先编译安装 RTL8188EU 驱动"
+        fi
+    fi
+fi
+
+sleep 2
+
+# ============================================================
+# 自动检测 WiFi 接口
+# ============================================================
+info "检测 WiFi 接口 ..."
+WIFI_IFACE=$(detect_wifi_iface)
+
+if [ -z "$WIFI_IFACE" ]; then
+    die "未检测到 WiFi 接口, 驱动可能加载失败或 USB 适配器未插入"
+fi
+ok "WiFi 接口: ${WIFI_IFACE}"
+
+# ============================================================
+# 步骤 2: 设置 NetworkManager 不管理 WiFi 设备
+# ============================================================
+step "2/10 — NetworkManager 解除 WiFi 设备管理"
+
+if command -v nmcli &>/dev/null; then
+    if systemctl is-active NetworkManager &>/dev/null; then
+        info "设置 NM 不管理 ${WIFI_IFACE} ..."
+        nmcli device set ${WIFI_IFACE} managed no 2>/dev/null && ok "已设置 unmanaged" || warn "设置 unmanaged 失败 (可忽略)"
+
+        NM_CONF_DIR="/etc/NetworkManager/conf.d"
+        mkdir -p "$NM_CONF_DIR" 2>/dev/null || true
+        cat > "${NM_CONF_DIR}/99-unmanage-wifi.conf" <<EOF
+[keyfile]
+unmanaged-devices=interface-name:${WIFI_IFACE}
+EOF
+        ok "NM 持久化配置已写入"
+    else
+        info "NetworkManager 未运行, 跳过"
+    fi
+else
+    info "nmcli 不可用, 跳过 NM 设置"
+fi
+
+# ============================================================
+# 步骤 3: 启动 WiFi 接口
+# ============================================================
+step "3/10 — 启动 WiFi 接口"
+
+ip link set ${WIFI_IFACE} down 2>/dev/null || true
+sleep 1
+
+if ip link set ${WIFI_IFACE} up 2>/dev/null; then
+    ok "接口 ${WIFI_IFACE} 已启动"
+else
+    die "接口 ${WIFI_IFACE} 启动失败"
+fi
+
+sleep 2
+
+# ============================================================
+# 步骤 4: 生成 wpa_supplicant 配置
+# ============================================================
+step "4/10 — 生成 wpa_supplicant 配置"
+
+info "生成配置文件: ${WPA_CONF}"
+
+if command -v wpa_passphrase &>/dev/null; then
+    WPA_PSK_BLOCK=$(wpa_passphrase "$SSID" "$PSK" 2>/dev/null)
+else
+    WPA_PSK_BLOCK=$(printf 'network={\n    ssid="%s"\n    psk="%s"\n}' "$SSID" "$PSK")
+fi
+
+mkdir -p /etc/wpa_supplicant 2>/dev/null || true
+cat > "$WPA_CONF" <<EOF
+# WiFi 连接配置 — 由 deploy.sh 自动生成
+# 生成时间: $(date '+%Y-%m-%d %H:%M:%S')
+# 接口: ${WIFI_IFACE}
+
+ctrl_interface=/var/run/wpa_supplicant
+ctrl_interface_group=0
+update_config=1
+
+${WPA_PSK_BLOCK}
+EOF
+
+chmod 600 "$WPA_CONF"
+ok "配置文件已生成 (权限 600)"
+
+# ============================================================
+# 步骤 5: 启动 wpa_supplicant
+# ============================================================
+step "5/10 — 启动 wpa_supplicant"
+
+WPA_PIDS=$(pgrep -f "wpa_supplicant.*${WIFI_IFACE}" 2>/dev/null || true)
+if [ -n "$WPA_PIDS" ]; then
+    info "终止已有 wpa_supplicant 进程: ${WPA_PIDS}"
+    for pid in $WPA_PIDS; do
+        kill "$pid" 2>/dev/null || true
+    done
+    sleep 2
+    WPA_PIDS=$(pgrep -f "wpa_supplicant.*${WIFI_IFACE}" 2>/dev/null || true)
+    if [ -n "$WPA_PIDS" ]; then
+        for pid in $WPA_PIDS; do
+            kill -9 "$pid" 2>/dev/null || true
+        done
+    fi
+    sleep 1
+fi
+
+WPA_DRIVER="wext"
+if iw phy 2>/dev/null | grep -q "Supported interface modes"; then
+    WPA_DRIVER="nl80211,wext"
+fi
+info "使用 wpa_supplicant 驱动: ${WPA_DRIVER}"
+
+echo "$WPA_DRIVER" > "$WPA_DRIVER_CONF"
+info "驱动选择已写入 ${WPA_DRIVER_CONF}"
+
+info "启动 wpa_supplicant ..."
+wpa_supplicant -B -i ${WIFI_IFACE} -c ${WPA_CONF} -D ${WPA_DRIVER} -f ${WPA_LOG} 2>/dev/null
+
+sleep 5
+
+if pgrep -f "wpa_supplicant.*${WIFI_IFACE}" &>/dev/null; then
+    ok "wpa_supplicant 已启动"
+else
+    warn "启动失败, 尝试仅使用 wext 驱动 ..."
+    wpa_supplicant -B -i ${WIFI_IFACE} -c ${WPA_CONF} -D wext -f ${WPA_LOG} 2>/dev/null
+    sleep 5
+    if pgrep -f "wpa_supplicant.*${WIFI_IFACE}" &>/dev/null; then
+        ok "wpa_supplicant (wext) 已启动"
+        echo "wext" > "$WPA_DRIVER_CONF"
+    else
+        die "wpa_supplicant 启动失败, 请检查日志: ${WPA_LOG}"
+    fi
+fi
+
+info "等待 WiFi 关联 ..."
+ASSOCIATED=false
+for i in $(seq 1 30); do
+    if timeout 3 wpa_cli -i ${WIFI_IFACE} status 2>/dev/null | grep -q "wpa_state=COMPLETED"; then
+        ASSOCIATED=true
+        break
+    fi
+    sleep 1
+    echo -n "."
+done
+echo ""
+
+if $ASSOCIATED; then
+    ok "WiFi 已关联成功"
+    BSSID=$(wpa_cli -i ${WIFI_IFACE} status 2>/dev/null | awk -F= '/bssid=/{print $2}')
+    FREQ=$(wpa_cli -i ${WIFI_IFACE} status 2>/dev/null | awk -F= '/freq=/{print $2}')
+    info "BSSID: ${BSSID:-N/A} | 频率: ${FREQ:-N/A} MHz"
+else
+    warn "30 秒内未完成关联, 继续 DHCP 尝试 ..."
+fi
+
+# ============================================================
+# 步骤 6: dhclient 获取 IP
+# ============================================================
+step "6/10 — DHCP 获取 IP 地址"
+
+dhclient -r ${WIFI_IFACE} 2>/dev/null || true
+sleep 1
+
+info "运行 dhclient ${WIFI_IFACE} ..."
+if dhclient -v -1 -timeout 30 ${WIFI_IFACE} 2>&1 | tail -5; then
+    ok "DHCP 成功"
+else
+    warn "dhclient 返回非零, 检查 IP ..."
+fi
+
+IP_ADDR=$(ip -4 addr show ${WIFI_IFACE} 2>/dev/null | awk '/inet /{print $2}')
+if [ -n "$IP_ADDR" ]; then
+    ok "IP 地址: ${IP_ADDR}"
+else
+    die "未获取到 IP 地址"
+fi
+
+# ============================================================
+# 步骤 7: 自动检测 WiFi 网关并更新默认路由
+# ============================================================
+step "7/10 — 配置默认路由"
+
+sleep 2
+
+WIFI_GW=$(ip route show dev ${WIFI_IFACE} 2>/dev/null | awk '/default/{print $3; exit}')
+
+if [ -z "$WIFI_GW" ]; then
+    for lease_file in /var/lib/dhcp/dhclient.${WIFI_IFACE}.leases /var/lib/NetworkManager/dhclient-*.lease; do
+        if [ -f "$lease_file" ]; then
+            WIFI_GW=$(awk '/option routers/{gsub(/[,;]/, "", $3); print $3; exit}' "$lease_file" 2>/dev/null)
+            [ -n "$WIFI_GW" ] && break
+        fi
+    done
+fi
+
+if [ -z "$WIFI_GW" ]; then
+    WIFI_GW=$(echo "$IP_ADDR" | awk -F'[./]' '{printf "%s.%s.%s.1", $1, $2, $3}')
+    warn "无法自动检测网关, 从 IP 推断: ${WIFI_GW}"
+fi
+
+ok "WiFi 网关: ${WIFI_GW}"
+
+ip route show default 2>/dev/null | while read line; do
+    iface=$(echo "$line" | awk '{print $5}')
+    if [ "$iface" != "${WIFI_IFACE}" ]; then
+        ip route del default dev "$iface" 2>/dev/null || true
+    fi
+done
+
+if ip route show default dev ${WIFI_IFACE} 2>/dev/null | grep -q default; then
+    ok "默认路由已存在 (通过 ${WIFI_IFACE})"
+else
+    info "添加默认路由 via ${WIFI_GW} dev ${WIFI_IFACE} ..."
+    if ip route add default via ${WIFI_GW} dev ${WIFI_IFACE} 2>/dev/null; then
+        ok "默认路由添加成功"
+    else
+        warn "添加默认路由失败 (可能已存在)"
+    fi
+fi
+
+# ============================================================
+# 步骤 8: 更新 DNS 配置
+# ============================================================
+step "8/10 — 更新 DNS 配置"
+
+info "写入 /etc/resolv.conf ..."
+
+if [ -f /etc/resolv.conf ] && [ ! -f /etc/resolv.conf.bak ]; then
+    cp /etc/resolv.conf /etc/resolv.conf.bak 2>/dev/null || true
+fi
+
+# 检测 systemd-resolved
+if systemctl is-active systemd-resolved &>/dev/null; then
+    warn "检测到 systemd-resolved, 使用 resolvconf 适配"
+    if command -v resolvconf &>/dev/null; then
+        echo -e "nameserver ${WIFI_GW}\nnameserver 114.114.114.114\nnameserver 8.8.8.8" | resolvconf -a ${WIFI_IFACE} 2>/dev/null && ok "已通过 resolvconf 更新 DNS"
+    else
+        warn "resolvconf 不可用, 直接覆写 /etc/resolv.conf (可能与 systemd-resolved 冲突)"
+        cat > /etc/resolv.conf <<EOF
+# DNS 配置 — 由 deploy.sh 自动生成
+# 生成时间: $(date '+%Y-%m-%d %H:%M:%S')
+
+nameserver ${WIFI_GW}
+nameserver 114.114.114.114
+nameserver 8.8.8.8
+EOF
+    fi
+else
+    cat > /etc/resolv.conf <<EOF
+# DNS 配置 — 由 deploy.sh 自动生成
+# 生成时间: $(date '+%Y-%m-%d %H:%M:%S')
+
+nameserver ${WIFI_GW}
+nameserver 114.114.114.114
+nameserver 8.8.8.8
+EOF
+fi
+
+ok "DNS 已更新:"
+info "  nameserver ${WIFI_GW}"
+info "  nameserver 114.114.114.114"
+info "  nameserver 8.8.8.8"
+
+# ============================================================
+# 步骤 9: 安装 systemd 开机自启服务
+# ============================================================
+step "9/10 — 安装 systemd 开机自启服务"
+
+info "创建路由设置脚本: ${ROUTE_SCRIPT}"
+mkdir -p /usr/local/bin 2>/dev/null || true
+cat > "$ROUTE_SCRIPT" <<'ROUTE_EOF'
+#!/bin/bash
+# WiFi 路由自动设置脚本 — 开机后由 systemd 调用
+set -euo pipefail
+
+WIFI_IFACE=""
+for iface in /sys/class/net/*/; do
+    name=$(basename "$iface")
+    if [ -d "${iface}wireless" ] || [ -d "${iface}phy80211" ]; then
+        if [ "$name" = "wlan0" ]; then
+            WIFI_IFACE="$name"; break
+        elif [[ "$name" == wlx* ]]; then
+            WIFI_IFACE="$name"
+        fi
+    fi
+done
+[ -z "$WIFI_IFACE" ] && WIFI_IFACE=$(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^(wlan|wlx)' | head -1)
+[ -z "$WIFI_IFACE" ] && exit 1
+
+for i in $(seq 1 30); do
+    ip -4 addr show ${WIFI_IFACE} 2>/dev/null | grep -q "inet " && break
+    sleep 1
+done
+
+WIFI_GW=$(ip route show dev ${WIFI_IFACE} 2>/dev/null | awk '/default/{print $3; exit}')
+if [ -z "$WIFI_GW" ]; then
+    IP_ADDR=$(ip -4 addr show ${WIFI_IFACE} 2>/dev/null | awk '/inet /{print $2}')
+    WIFI_GW=$(echo "$IP_ADDR" | awk -F'[./]' '{printf "%s.%s.%s.1", $1, $2, $3}')
+fi
+[ -z "$WIFI_GW" ] && exit 1
+
+if ! ip route show default dev ${WIFI_IFACE} 2>/dev/null | grep -q default; then
+    ip route show default 2>/dev/null | while read line; do
+        iface=$(echo "$line" | awk '{print $5}')
+        [ "$iface" != "${WIFI_IFACE}" ] && ip route del default dev "$iface" 2>/dev/null || true
+    done
+    ip route add default via ${WIFI_GW} dev ${WIFI_IFACE} 2>/dev/null || true
+fi
+
+if systemctl is-active systemd-resolved &>/dev/null && command -v resolvconf &>/dev/null; then
+    echo -e "nameserver ${WIFI_GW}\nnameserver 114.114.114.114\nnameserver 8.8.8.8" | resolvconf -a ${WIFI_IFACE} 2>/dev/null || true
+else
+    cat > /etc/resolv.conf <<DNS_EOF
+nameserver ${WIFI_GW}
+nameserver 114.114.114.114
+nameserver 8.8.8.8
+DNS_EOF
+fi
+ROUTE_EOF
+chmod +x "$ROUTE_SCRIPT"
+ok "路由脚本已创建"
+
+WPA_DRV_FROM_CONF=$(cat "$WPA_DRIVER_CONF" 2>/dev/null || echo "wext")
+
+info "创建 systemd 服务: ${SYSTEMD_FILE}"
+cat > "$SYSTEMD_FILE" <<EOF
+[Unit]
+Description=RTL8188EUS WiFi auto-connect (${WIFI_IFACE})
+After=network-pre.target systemd-udevd.service
+Before=network.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/bin/mkdir -p /var/run/wpa_supplicant
+ExecStartPre=-/sbin/modprobe 8188eu
+ExecStartPre=-/sbin/ip link set ${WIFI_IFACE} up
+ExecStart=/sbin/wpa_supplicant -B -i ${WIFI_IFACE} -c ${WPA_CONF} -D ${WPA_DRV_FROM_CONF} -f ${WPA_LOG}
+ExecStartPost=/bin/sleep 5
+ExecStartPost=-/sbin/dhclient -1 -timeout 30 ${WIFI_IFACE}
+ExecStartPost=/bin/sleep 2
+ExecStartPost=${ROUTE_SCRIPT}
+ExecStop=-/sbin/dhclient -r ${WIFI_IFACE}
+ExecStop=-/sbin/ip link set ${WIFI_IFACE} down
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+ok "服务文件已创建"
+
+systemctl daemon-reload 2>/dev/null && ok "systemctl daemon-reload 完成" || warn "daemon-reload 失败"
+systemctl enable ${SYSTEMD_SERVICE} 2>/dev/null && ok "开机自启已启用" || warn "enable 失败"
+
+# ============================================================
+# 步骤 10: 验证连通性
+# ============================================================
+step "10/10 — 验证连通性"
+
+echo -n "  "
+if ping -c 3 -W 5 ${WIFI_GW} &>/dev/null; then
+    ok "网关 ${WIFI_GW} 可达"
+else
+    err "网关 ${WIFI_GW} 不可达"
+fi
+
+echo -n "  "
+if ping -c 3 -W 5 8.8.8.8 &>/dev/null; then
+    ok "8.8.8.8 可达 (IP 层连通)"
+else
+    err "8.8.8.8 不可达 (网关或路由问题)"
+fi
+
+echo -n "  "
+if ping -c 3 -W 5 baidu.com &>/dev/null; then
+    ok "baidu.com 可达 (DNS + 网络正常)"
+else
+    err "baidu.com 不可达 (DNS 或网络问题)"
+fi
+
+# ============================================================
+# 完成汇总
+# ============================================================
+echo ""
+echo -e "${GREEN}==========================================${NC}"
+echo -e "${GREEN}  WiFi 部署完成!${NC}"
+echo -e "${GREEN}==========================================${NC}"
+echo -e "  接口:     ${WIFI_IFACE}"
+echo -e "  SSID:     ${SSID}"
+echo -e "  IP:       ${IP_ADDR}"
+echo -e "  网关:     ${WIFI_GW}"
+echo -e "  DNS:      ${WIFI_GW} / 114.114.114.114 / 8.8.8.8"
+echo -e "  配置:     ${WPA_CONF}"
+echo -e "  服务:     ${SYSTEMD_SERVICE}.service (已启用开机自启)"
+echo -e "  路由脚本: ${ROUTE_SCRIPT}"
+echo ""
+echo -e "  ${CYAN}常用命令:${NC}"
+echo -e "    查看连接状态:  wpa_cli -i ${WIFI_IFACE} status"
+echo -e "    扫描附近 AP:   wpa_cli -i ${WIFI_IFACE} scan && wpa_cli -i ${WIFI_IFACE} scan_results"
+echo -e "    重启 WiFi 服务: systemctl restart ${SYSTEMD_SERVICE}"
+echo -e "    查看服务状态:  systemctl status ${SYSTEMD_SERVICE}"
+echo -e "    停止开机自启:  systemctl disable ${SYSTEMD_SERVICE}"
+echo ""

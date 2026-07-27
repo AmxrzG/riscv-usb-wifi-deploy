@@ -1,0 +1,2 @@
+# RTL8188EUS USB WiFi adapter — auto-load driver on plug
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="8179", RUN+="/sbin/modprobe 8188eu"

@@ -1,0 +1,18 @@
+# wpa_supplicant configuration example
+# Copy and edit: sudo cp wpa_supplicant.conf.example /etc/wpa_supplicant/wpa_wifi.conf
+
+ctrl_interface=/var/run/wpa_supplicant
+ctrl_interface_group=0
+update_config=1
+
+# WPA-PSK network
+network={
+    ssid="YOUR_SSID_HERE"
+    psk="YOUR_PSK_HERE"
+}
+
+# Or use encrypted PSK (generate with: wpa_passphrase YOUR_SSID YOUR_PSK)
+# network={
+#     ssid="YOUR_SSID_HERE"
+#     psk=encrypted_hex_key
+# }

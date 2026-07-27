@@ -1,0 +1,22 @@
+[Unit]
+Description=RTL8188EUS WiFi auto-connect
+After=network-pre.target systemd-udevd.service
+Before=network.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/bin/mkdir -p /var/run/wpa_supplicant
+ExecStartPre=-/sbin/modprobe 8188eu
+ExecStartPre=-/sbin/ip link set wlan0 up
+ExecStart=/sbin/wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/wpa_wifi.conf -D wext -f /var/log/wpa_wifi.log
+ExecStartPost=/bin/sleep 5
+ExecStartPost=-/sbin/dhclient -1 -timeout 30 wlan0
+ExecStartPost=/bin/sleep 2
+ExecStartPost=/usr/local/bin/wifi-route-setup.sh
+ExecStop=-/sbin/dhclient -r wlan0
+ExecStop=-/sbin/ip link set wlan0 down
+
+[Install]
+WantedBy=multi-user.target
