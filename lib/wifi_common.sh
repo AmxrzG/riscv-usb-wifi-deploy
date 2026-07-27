@@ -96,46 +96,81 @@ detect_wpa_driver() {
 # --- 从 IP/CIDR 推断网关 (取网段首个可用地址) ---
 # 用法: infer_gateway <ip/cidr, 如 192.168.1.50/24>
 # 仅在无法从 DHCP/路由获取网关时作为兜底, 对非 /24 也尽量正确
+# 鲁棒性: 校验 IP 四段格式与每段范围; 非法输入/前缀越界时退化为 x.x.x.1
 infer_gateway() {
     local cidr="$1" ip prefix
     ip="${cidr%%/*}"
     prefix="${cidr##*/}"
-    [ -z "$ip" ] && return 1
-    # 非 CIDR 或解析失败时退化为 /24 首地址
-    if ! [[ "$prefix" =~ ^[0-9]+$ ]]; then
-        echo "$ip" | awk -F. '{printf "%s.%s.%s.1", $1, $2, $3}'
+    # 校验 IP 四段均为 0-255 的数字
+    local o1 o2 o3 o4
+    if [[ "$ip" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+        o1=${BASH_REMATCH[1]}; o2=${BASH_REMATCH[2]}; o3=${BASH_REMATCH[3]}; o4=${BASH_REMATCH[4]}
+        if [ "$o1" -gt 255 ] || [ "$o2" -gt 255 ] || [ "$o3" -gt 255 ] || [ "$o4" -gt 255 ]; then
+            return 1
+        fi
+    else
+        return 1
+    fi
+    # 非 CIDR / 前缀非法 (0 或 >30) 时退化为网段 .1
+    if ! [[ "$prefix" =~ ^[0-9]+$ ]] || [ "$prefix" -lt 1 ] || [ "$prefix" -gt 30 ]; then
+        printf "%d.%d.%d.1" "$o1" "$o2" "$o3"
         return 0
     fi
     # 计算网络地址后 +1 作为网关 (常见约定)
-    local i1 i2 i3 i4 ipnum netmask netnum
-    IFS=. read -r i1 i2 i3 i4 <<< "$ip"
-    ipnum=$(( (i1<<24) + (i2<<16) + (i3<<8) + i4 ))
+    local ipnum netmask netnum gw
+    ipnum=$(( (o1<<24) + (o2<<16) + (o3<<8) + o4 ))
     netmask=$(( 0xFFFFFFFF << (32 - prefix) & 0xFFFFFFFF ))
     netnum=$(( ipnum & netmask ))
-    local gw=$(( netnum + 1 ))
+    gw=$(( netnum + 1 ))
     printf "%d.%d.%d.%d" $(( (gw>>24)&255 )) $(( (gw>>16)&255 )) $(( (gw>>8)&255 )) $(( gw&255 ))
+}
+
+# --- 检测 WiFi 网关 ---
+# 优先级: 1) 本接口默认路由已带网关  2) DHCP lease 文件中的 option routers
+#          3) 由 IP/CIDR 推断 (infer_gateway)
+# 用法: detect_wifi_gw <iface> [ip_addr]
+# 输出: 网关地址; 全部失败则返回非零且输出为空
+detect_wifi_gw() {
+    local iface="$1" ip_addr="${2:-}" gw lease_file
+    # 1) 接口默认路由已有的网关
+    gw=$(ip route show dev "$iface" 2>/dev/null | awk '/default/{print $3; exit}')
+    [ -n "$gw" ] && { echo "$gw"; return 0; }
+    # 2) DHCP lease 文件
+    for lease_file in "/var/lib/dhcp/dhclient.${iface}.leases" /var/lib/NetworkManager/dhclient-*.lease; do
+        if [ -f "$lease_file" ]; then
+            gw=$(awk '/option routers/{gsub(/[,;]/, "", $3); print $3; exit}' "$lease_file" 2>/dev/null)
+            [ -n "$gw" ] && { echo "$gw"; return 0; }
+        fi
+    done
+    # 3) IP 推断
+    if [ -n "$ip_addr" ]; then
+        gw=$(infer_gateway "$ip_addr")
+        [ -n "$gw" ] && { echo "$gw"; return 0; }
+    fi
+    return 1
 }
 
 # --- DHCP 获取 IP (自动回退 dhclient → dhcpcd → udhcpc) ---
 # 用法: run_dhcp <iface>
+# 各分支均带超时, 避免 DHCP 服务器不可达时无限阻塞
 run_dhcp() {
     local iface="$1"
     if command -v dhclient &>/dev/null; then
         dhclient -r "$iface" 2>/dev/null || true
-        dhclient -v -1 "$iface" 2>&1 | tail -5
+        dhclient -1 -timeout 30 "$iface" 2>&1 | tail -5
         return 0
     elif command -v dhcpcd &>/dev/null; then
-        dhcpcd -n "$iface" 2>&1 | tail -5
+        dhcpcd -t 30 -w "$iface" 2>&1 | tail -5
         return 0
     elif command -v udhcpc &>/dev/null; then
-        udhcpc -i "$iface" -n -q 2>&1 | tail -5
+        timeout 30 udhcpc -i "$iface" -n -q 2>&1 | tail -5
         return 0
     fi
     return 1
 }
 
 # --- 写入 resolv.conf (自动处理 systemd-resolved / symlink) ---
-# 用法: write_resolv_conf <主DNS(网关)>
+# 用法: write_resolv_conf <主DNS(网关)> [接口名, 用于 resolvconf, 默认 wlan0]
 write_resolv_conf() {
     local primary="$1" ns
     local servers="${primary} ${DNS_SERVERS}"

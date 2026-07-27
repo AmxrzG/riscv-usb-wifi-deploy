@@ -37,6 +37,7 @@ WPA_LOG="/var/log/wpa_wifi.log"
 SYSTEMD_SERVICE="wifi-rtl8188eu"
 SYSTEMD_FILE="/etc/systemd/system/${SYSTEMD_SERVICE}.service"
 ROUTE_SCRIPT="/usr/local/bin/wifi-route-setup.sh"
+LIB_DST="/usr/local/lib/wifi_common.sh"
 LOGROTATE_FILE="/etc/logrotate.d/wifi-rtl8188eu"
 
 echo -e "${CYAN}==========================================${NC}"
@@ -207,7 +208,7 @@ fi
 
 info "等待 WiFi 关联 ..."
 ASSOCIATED=false
-for i in $(seq 1 30); do
+for _ in $(seq 1 30); do
     if timeout 3 wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | grep -q "wpa_state=COMPLETED"; then
         ASSOCIATED=true
         break
@@ -252,23 +253,12 @@ step "7/10 — 配置默认路由"
 
 sleep 2
 
-WIFI_GW=$(ip route show dev "${WIFI_IFACE}" 2>/dev/null | awk '/default/{print $3; exit}')
-
+WIFI_GW=$(detect_wifi_gw "${WIFI_IFACE}" "${IP_ADDR}" || true)
 if [ -z "$WIFI_GW" ]; then
-    for lease_file in "/var/lib/dhcp/dhclient.${WIFI_IFACE}.leases" /var/lib/NetworkManager/dhclient-*.lease; do
-        if [ -f "$lease_file" ]; then
-            WIFI_GW=$(awk '/option routers/{gsub(/[,;]/, "", $3); print $3; exit}' "$lease_file" 2>/dev/null)
-            [ -n "$WIFI_GW" ] && break
-        fi
-    done
+    warn "无法确定 WiFi 网关 (路由表/DHCP lease/IP 推断均失败)"
 fi
 
-if [ -z "$WIFI_GW" ]; then
-    WIFI_GW=$(infer_gateway "$IP_ADDR")
-    warn "无法自动检测网关, 从 IP/掩码推断: ${WIFI_GW}"
-fi
-
-ok "WiFi 网关: ${WIFI_GW}"
+ok "WiFi 网关: ${WIFI_GW:-N/A}"
 
 # 先确保 WiFi 默认路由存在 (metric 100, 与既有路由共存, 不先删旧路由)
 if ip route show default dev "${WIFI_IFACE}" 2>/dev/null | grep -q default; then
@@ -328,69 +318,37 @@ mkdir -p /usr/local/bin 2>/dev/null || true
 cat > "$ROUTE_SCRIPT" <<'ROUTE_EOF'
 #!/bin/bash
 # WiFi 路由自动设置脚本 — 开机后由 systemd 调用
+# 复用 /usr/local/lib/wifi_common.sh 中的公共函数, 避免与 deploy.sh 逻辑重复
 set -euo pipefail
 
-WIFI_IFACE=""
-for iface in /sys/class/net/*/; do
-    name=$(basename "$iface")
-    if [ -d "${iface}wireless" ] || [ -d "${iface}phy80211" ]; then
-        if [ "$name" = "wlan0" ]; then
-            WIFI_IFACE="$name"; break
-        elif [[ "$name" == wlx* ]]; then
-            WIFI_IFACE="$name"
-        fi
-    fi
-done
-[ -z "$WIFI_IFACE" ] && WIFI_IFACE=$(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^(wlan|wlx)' | head -1)
-[ -z "$WIFI_IFACE" ] && exit 1
+LIB="/usr/local/lib/wifi_common.sh"
+# shellcheck source=/usr/local/lib/wifi_common.sh
+if [ -f "$LIB" ]; then
+    # shellcheck disable=SC1090
+    source "$LIB"
+else
+    echo "WiFi 公共库未找到: $LIB (请重新运行 deploy.sh)" >&2
+    exit 1
+fi
 
-# 上游 DNS (与 deploy.sh/lib 保持一致的默认值, 可通过环境变量覆盖)
-DNS_SERVERS="${DNS_SERVERS:-114.114.114.114 8.8.8.8}"
+WIFI_IFACE=$(detect_wifi_iface)
+[ -z "$WIFI_IFACE" ] && { echo "未检测到 WiFi 接口" >&2; exit 1; }
 
-# DHCP 客户端回退 (与 deploy.sh 的 run_dhcp 保持一致): dhclient → dhcpcd → udhcpc
-run_dhcp() {
-    local iface="$1"
-    if command -v dhclient &>/dev/null; then
-        dhclient -r "$iface" 2>/dev/null || true
-        dhclient -1 -timeout 30 "$iface" 2>&1 | tail -3
-        return 0
-    elif command -v dhcpcd &>/dev/null; then
-        dhcpcd -t 30 -w "$iface" 2>&1 | tail -3
-        return 0
-    elif command -v udhcpc &>/dev/null; then
-        timeout 30 udhcpc -i "$iface" -n -q 2>&1 | tail -3
-        return 0
-    fi
-    return 1
-}
-
-for i in $(seq 1 30); do
+# 等待接口拿到 IP (最长 30 秒)
+for _ in $(seq 1 30); do
     ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | grep -q "inet " && break
     sleep 1
 done
 
-# 确保已通过任一 DHCP 客户端获取 IP (与 deploy.sh 的 run_dhcp 一致, 开机不依赖 dhclient)
+# 确保已通过任一 DHCP 客户端获取 IP (支持 dhclient/dhcpcd/udhcpc 回退)
 IP_ADDR=$(ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | awk '/inet /{print $2; exit}')
 if [ -z "$IP_ADDR" ]; then
     run_dhcp "${WIFI_IFACE}" || true
 fi
 
-WIFI_GW=$(ip route show dev "${WIFI_IFACE}" 2>/dev/null | awk '/default/{print $3; exit}')
-if [ -z "$WIFI_GW" ]; then
-    IP_CIDR=$(ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | awk '/inet /{print $2; exit}')
-    IP_ADDR="${IP_CIDR%%/*}"
-    PREFIX="${IP_CIDR##*/}"
-    if [[ "$PREFIX" =~ ^[0-9]+$ ]] && [ -n "$IP_ADDR" ]; then
-        IFS=. read -r o1 o2 o3 o4 <<< "$IP_ADDR"
-        ipnum=$(( (o1<<24)+(o2<<16)+(o3<<8)+o4 ))
-        mask=$(( 0xFFFFFFFF << (32-PREFIX) & 0xFFFFFFFF ))
-        gw=$(( (ipnum & mask) + 1 ))
-        WIFI_GW=$(printf "%d.%d.%d.%d" $(((gw>>24)&255)) $(((gw>>16)&255)) $(((gw>>8)&255)) $((gw&255)))
-    else
-        WIFI_GW=$(echo "$IP_ADDR" | awk -F. '{printf "%s.%s.%s.1", $1, $2, $3}')
-    fi
-fi
-[ -z "$WIFI_GW" ] && exit 1
+# 检测网关: 优先路由表/DHCP lease, 失败再用 IP 推断
+WIFI_GW=$(detect_wifi_gw "${WIFI_IFACE}" "${IP_ADDR}" || true)
+[ -z "$WIFI_GW" ] && { echo "无法确定 WiFi 网关" >&2; exit 1; }
 
 # 先添加 WiFi 默认路由 (metric 100), 验证网关可达后才移除其他默认路由
 if ! ip route show default dev "${WIFI_IFACE}" 2>/dev/null | grep -q default; then
@@ -406,19 +364,16 @@ if ping -c 2 -W 3 -I "${WIFI_IFACE}" "${WIFI_GW}" &>/dev/null; then
     done
 fi
 
-if systemctl is-active systemd-resolved &>/dev/null && command -v resolvconf &>/dev/null; then
-    printf 'nameserver %s\n' "${WIFI_GW}" ${DNS_SERVERS} | resolvconf -a "${WIFI_IFACE}" 2>/dev/null || true
-else
-    # /etc/resolv.conf 为 symlink 时先移除, 避免写穿到 /run 而重启失效
-    [ -L /etc/resolv.conf ] && rm -f /etc/resolv.conf
-    {
-        echo "nameserver ${WIFI_GW}"
-        for ns in ${DNS_SERVERS}; do echo "nameserver ${ns}"; done
-    } > /etc/resolv.conf
-fi
+# 更新 DNS (自动识别 systemd-resolved / resolvconf / symlink)
+write_resolv_conf "${WIFI_GW}" "${WIFI_IFACE}"
 ROUTE_EOF
 chmod +x "$ROUTE_SCRIPT"
 ok "路由脚本已创建"
+
+# 安装公共函数库到板卡固定路径, 供 wifi-route-setup.sh 在开机时 source
+mkdir -p "$(dirname "$LIB_DST")" 2>/dev/null || true
+install -m 644 "${SCRIPT_DIR}/lib/wifi_common.sh" "$LIB_DST"
+ok "公共函数库已安装: ${LIB_DST}"
 
 # 使用本次实际生效的驱动 (可能因回退而为 wext)
 WPA_DRV_FROM_CONF="${WPA_DRIVER}"

@@ -20,6 +20,7 @@ PURGE=0
 SYSTEMD_SERVICE="wifi-rtl8188eu"
 SYSTEMD_FILE="/etc/systemd/system/${SYSTEMD_SERVICE}.service"
 ROUTE_SCRIPT="/usr/local/bin/wifi-route-setup.sh"
+LIB_DST="/usr/local/lib/wifi_common.sh"
 WPA_CONF="/etc/wpa_supplicant/wpa_wifi.conf"
 WPA_LOG="/var/log/wpa_wifi.log"
 WPA_DRIVER_CONF="/etc/wifi-driver.conf"   # 旧版本残留文件, 一并清理
@@ -50,7 +51,7 @@ fi
 
 # --- 删除服务与脚本文件 ---
 step "3/5 — 删除服务与脚本文件"
-for f in "$SYSTEMD_FILE" "$ROUTE_SCRIPT" "$WPA_DRIVER_CONF" "$NM_CONF" "$UDEV_RULE" "$LOGROTATE_FILE"; do
+for f in "$SYSTEMD_FILE" "$ROUTE_SCRIPT" "$LIB_DST" "$WPA_DRIVER_CONF" "$NM_CONF" "$UDEV_RULE" "$LOGROTATE_FILE"; do
     if [ -e "$f" ]; then
         rm -f "$f" && ok "已删除 ${f}"
     fi

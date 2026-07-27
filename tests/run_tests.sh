@@ -57,6 +57,14 @@ assert_eq "无掩码退化为 /24"  "192.168.1.1"  "$(infer_gateway 192.168.1.50
 infer_gateway "" >/dev/null 2>&1
 assert_rc "空输入返回非零" "1" "$?"
 
+# 边界: 前缀越界 / 非法 / octet 越界 均安全退化, 不推断错误网关
+assert_eq "prefix=0 退化为 .1"   "192.168.1.1"  "$(infer_gateway 192.168.1.50/0)"
+assert_eq "prefix=32 退化为 .1"  "192.168.1.1"  "$(infer_gateway 192.168.1.50/32)"
+assert_eq "非法前缀退化为 .1"    "192.168.1.1"  "$(infer_gateway 192.168.1.50/abc)"
+assert_eq "octet 越界输出为空"   ""             "$(infer_gateway 192.168.999.1/24)"
+infer_gateway 192.168.999.1/24 >/dev/null 2>&1
+assert_rc "octet 越界返回非零"   "1"            "$?"
+
 # ============================================================
 echo ""
 echo "=== mask_psk ==="
@@ -138,6 +146,42 @@ case "$IFACE" in
     *)                     assert_eq "回退 ip link 检测 wlx 接口" "wlx00e1b0102030" "$IFACE" ;;
 esac
 rm -f "${MOCK_DIR}/ip"
+
+# ============================================================
+echo ""
+echo "=== detect_wifi_gw ==="
+# 1) 路由表已有网关 → 优先返回
+make_mock ip 'case "$*" in *"route show dev"*) echo "default via 192.168.1.1 dev wlan0";; *) exit 1;; esac'
+OUT=$(PATH="${MOCK_DIR}:${CLEAN_PATH}" detect_wifi_gw wlan0 192.168.1.50/24)
+assert_eq "路由表网关优先" "192.168.1.1" "$OUT"
+rm -f "${MOCK_DIR}/ip"
+
+# 2) 无默认路由 + 提供 IP → 由 IP 推断
+make_mock ip 'exit 1'
+OUT=$(PATH="${MOCK_DIR}:${CLEAN_PATH}" detect_wifi_gw wlan0 192.168.1.50/24)
+assert_eq "无路由则 IP 推断" "192.168.1.1" "$OUT"
+rm -f "${MOCK_DIR}/ip"
+
+# 3) 全部失败 (无路由 + 无 IP) → 返回非零且输出为空
+make_mock ip 'exit 1'
+OUT=$(PATH="${MOCK_DIR}:${CLEAN_PATH}" detect_wifi_gw wlan0 "")
+assert_eq "全部失败输出为空" "" "$OUT"
+PATH="${MOCK_DIR}:${CLEAN_PATH}" detect_wifi_gw wlan0 "" >/dev/null 2>&1
+assert_rc "全部失败返回非零" "1" "$?"
+rm -f "${MOCK_DIR}/ip"
+
+# 4) DHCP lease 网关 (仅在可写 /var/lib/dhcp 时验证)
+if [ -w /var/lib ] 2>/dev/null; then
+    mkdir -p /var/lib/dhcp 2>/dev/null || true
+    printf 'option routers 192.168.99.254;\n' > /var/lib/dhcp/dhclient.wlan0.leases
+    make_mock ip 'exit 1'
+    OUT=$(PATH="${MOCK_DIR}:${CLEAN_PATH}" detect_wifi_gw wlan0 "")
+    assert_eq "lease 网关生效" "192.168.99.254" "$OUT"
+    rm -f /var/lib/dhcp/dhclient.wlan0.leases
+    rm -f "${MOCK_DIR}/ip"
+else
+    echo "  (跳过 lease 测试: 当前用户无 /var/lib 写权限)"
+fi
 
 # ============================================================
 echo ""
