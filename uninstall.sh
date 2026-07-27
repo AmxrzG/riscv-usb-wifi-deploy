@@ -22,9 +22,10 @@ SYSTEMD_FILE="/etc/systemd/system/${SYSTEMD_SERVICE}.service"
 ROUTE_SCRIPT="/usr/local/bin/wifi-route-setup.sh"
 WPA_CONF="/etc/wpa_supplicant/wpa_wifi.conf"
 WPA_LOG="/var/log/wpa_wifi.log"
-WPA_DRIVER_CONF="/etc/wifi-driver.conf"
+WPA_DRIVER_CONF="/etc/wifi-driver.conf"   # 旧版本残留文件, 一并清理
 NM_CONF="/etc/NetworkManager/conf.d/99-unmanage-wifi.conf"
 UDEV_RULE="/etc/udev/rules.d/99-rtl8188eu.rules"
+LOGROTATE_FILE="/etc/logrotate.d/wifi-rtl8188eu"
 
 echo -e "${CYAN}==========================================${NC}"
 echo -e "${CYAN}  WiFi 部署卸载 — RISC-V Linux${NC}"
@@ -52,7 +53,7 @@ fi
 
 # --- 删除服务与脚本文件 ---
 step "3/5 — 删除服务与脚本文件"
-for f in "$SYSTEMD_FILE" "$ROUTE_SCRIPT" "$WPA_DRIVER_CONF" "$NM_CONF" "$UDEV_RULE"; do
+for f in "$SYSTEMD_FILE" "$ROUTE_SCRIPT" "$WPA_DRIVER_CONF" "$NM_CONF" "$UDEV_RULE" "$LOGROTATE_FILE"; do
     if [ -e "$f" ]; then
         rm -f "$f" && ok "已删除 ${f}"
     fi

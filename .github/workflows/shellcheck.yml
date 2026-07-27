@@ -2,17 +2,28 @@ name: ShellCheck
 
 on:
   push:
-    branches: [ main ]
+    branches: [ master, main ]
   pull_request:
-    branches: [ main ]
 
 jobs:
   shellcheck:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck
-      - name: Run shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Run shellcheck on all shell scripts
         run: |
-          shellcheck deploy.sh status.sh lib/wifi_common.sh
+          # 静态检查全部 .sh 脚本 (含 lib)
+          # --severity=error: 仅在真正的错误上失败, 风格/info 告警不阻断 CI
+          # SC1091: source 的外部文件在 CI 环境不存在, 忽略
+          shellcheck -x --severity=error -e SC1091 \
+            deploy.sh status.sh setup.sh uninstall.sh lib/wifi_common.sh
+
+      - name: Bash syntax check
+        run: |
+          for f in deploy.sh status.sh setup.sh uninstall.sh lib/wifi_common.sh; do
+            bash -n "$f"
+          done

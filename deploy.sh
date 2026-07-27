@@ -48,7 +48,7 @@ WPA_LOG="/var/log/wpa_wifi.log"
 SYSTEMD_SERVICE="wifi-rtl8188eu"
 SYSTEMD_FILE="/etc/systemd/system/${SYSTEMD_SERVICE}.service"
 ROUTE_SCRIPT="/usr/local/bin/wifi-route-setup.sh"
-WPA_DRIVER_CONF="/etc/wifi-driver.conf"
+LOGROTATE_FILE="/etc/logrotate.d/wifi-rtl8188eu"
 
 echo -e "${CYAN}==========================================${NC}"
 echo -e "${CYAN}  WiFi 一键部署 — RISC-V Linux${NC}"
@@ -197,23 +197,20 @@ fi
 WPA_DRIVER=$(detect_wpa_driver "${WIFI_IFACE}")
 info "使用 wpa_supplicant 驱动: ${WPA_DRIVER}"
 
-echo "$WPA_DRIVER" > "$WPA_DRIVER_CONF"
-info "驱动选择已写入 ${WPA_DRIVER_CONF}"
-
 info "启动 wpa_supplicant ..."
-wpa_supplicant -B -i ${WIFI_IFACE} -c ${WPA_CONF} -D ${WPA_DRIVER} -f ${WPA_LOG} 2>/dev/null
+wpa_supplicant -B -i "${WIFI_IFACE}" -c "${WPA_CONF}" -D "${WPA_DRIVER}" -f "${WPA_LOG}" 2>/dev/null
 
 sleep 5
 
-if pgrep -f "wpa_supplicant.*${WIFI_IFACE}" &>/dev/null; then
+if pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}\b" &>/dev/null; then
     ok "wpa_supplicant 已启动"
 else
     warn "启动失败, 尝试仅使用 wext 驱动 ..."
-    wpa_supplicant -B -i ${WIFI_IFACE} -c ${WPA_CONF} -D wext -f ${WPA_LOG} 2>/dev/null
+    wpa_supplicant -B -i "${WIFI_IFACE}" -c "${WPA_CONF}" -D wext -f "${WPA_LOG}" 2>/dev/null
     sleep 5
-    if pgrep -f "wpa_supplicant.*${WIFI_IFACE}" &>/dev/null; then
+    if pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}\b" &>/dev/null; then
         ok "wpa_supplicant (wext) 已启动"
-        echo "wext" > "$WPA_DRIVER_CONF"
+        WPA_DRIVER="wext"
     else
         die "wpa_supplicant 启动失败, 请检查日志: ${WPA_LOG}"
     fi
@@ -408,7 +405,8 @@ ROUTE_EOF
 chmod +x "$ROUTE_SCRIPT"
 ok "路由脚本已创建"
 
-WPA_DRV_FROM_CONF=$(cat "$WPA_DRIVER_CONF" 2>/dev/null || echo "wext")
+# 使用本次实际生效的驱动 (可能因回退而为 wext)
+WPA_DRV_FROM_CONF="${WPA_DRIVER}"
 
 info "创建 systemd 服务: ${SYSTEMD_FILE}"
 cat > "$SYSTEMD_FILE" <<EOF
@@ -441,6 +439,24 @@ WantedBy=multi-user.target
 EOF
 
 ok "服务文件已创建"
+
+# 安装 logrotate 配置, 防止 wpa 日志长期增长撑满 rootfs
+if [ -d /etc/logrotate.d ]; then
+    cat > "$LOGROTATE_FILE" <<EOF
+${WPA_LOG} {
+    weekly
+    rotate 4
+    size 1M
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
+EOF
+    ok "logrotate 配置已安装: ${LOGROTATE_FILE}"
+else
+    warn "系统无 /etc/logrotate.d, 跳过日志轮转配置 (注意定期清理 ${WPA_LOG})"
+fi
 
 systemctl daemon-reload 2>/dev/null && ok "systemctl daemon-reload 完成" || warn "daemon-reload 失败"
 systemctl enable ${SYSTEMD_SERVICE} 2>/dev/null && ok "开机自启已启用" || warn "enable 失败"
