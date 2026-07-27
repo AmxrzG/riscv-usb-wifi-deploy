@@ -85,10 +85,12 @@ sudo systemctl stop wifi-rtl8188eu
 
 ```
 riscv-usb-wifi-deploy/
-├── deploy.sh                # 一键部署脚本
+├── setup.sh                 # 一键初始化+部署脚本（编译驱动→部署→自启）
+├── deploy.sh                # WiFi 部署脚本
 ├── status.sh                # WiFi 状态检测脚本
+├── uninstall.sh             # 卸载/清理脚本
 ├── lib/
-│   └── wifi_common.sh       # 公共函数库（颜色/辅助/接口检测）
+│   └── wifi_common.sh       # 公共函数库（颜色/接口检测/DHCP/网关/DNS）
 ├── systemd/
 │   └── wifi-rtl8188eu.service   # systemd 服务模板
 ├── udev/
@@ -96,12 +98,16 @@ riscv-usb-wifi-deploy/
 ├── docs/
 │   ├── NETWORKMANAGER.md    # NetworkManager 不兼容问题与解决方案
 │   ├── TROUBLESHOOTING.md   # 常见问题排查
+│   ├── QUICK-CHECKLIST.md   # 现场快速排查清单
 │   └── SUPPORTED-HARDWARE.md # 支持硬件列表
 ├── examples/
 │   └── wpa_supplicant.conf.example  # wpa_supplicant 配置示例
+├── .gitattributes           # 强制脚本使用 LF 换行
 ├── LICENSE                  # MIT
 └── README.md
 ```
+
+> DNS 可通过环境变量自定义，例如 `sudo DNS_SERVERS="1.1.1.1 8.8.8.8" ./deploy.sh <SSID>`。
 
 ## 贡献
 

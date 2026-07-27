@@ -175,26 +175,26 @@ ok "配置文件已生成 (权限 600)"
 # ============================================================
 step "5/10 — 启动 wpa_supplicant"
 
-WPA_PIDS=$(pgrep -f "wpa_supplicant.*${WIFI_IFACE}" 2>/dev/null || true)
+# 优先用 wpa_cli 优雅终止本接口的 wpa_supplicant, 避免 pgrep -f 误杀无关进程
+wpa_cli -i ${WIFI_IFACE} terminate &>/dev/null || true
+sleep 1
+# 兜底: 精确匹配 "-i <iface>" 参数的残留进程
+WPA_PIDS=$(pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}\b" 2>/dev/null || true)
 if [ -n "$WPA_PIDS" ]; then
-    info "终止已有 wpa_supplicant 进程: ${WPA_PIDS}"
+    info "终止残留 wpa_supplicant 进程: ${WPA_PIDS}"
     for pid in $WPA_PIDS; do
         kill "$pid" 2>/dev/null || true
     done
     sleep 2
-    WPA_PIDS=$(pgrep -f "wpa_supplicant.*${WIFI_IFACE}" 2>/dev/null || true)
-    if [ -n "$WPA_PIDS" ]; then
-        for pid in $WPA_PIDS; do
-            kill -9 "$pid" 2>/dev/null || true
-        done
-    fi
+    WPA_PIDS=$(pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}\b" 2>/dev/null || true)
+    for pid in $WPA_PIDS; do
+        kill -9 "$pid" 2>/dev/null || true
+    done
     sleep 1
 fi
 
-WPA_DRIVER="wext"
-if iw phy 2>/dev/null | grep -q "Supported interface modes"; then
-    WPA_DRIVER="nl80211,wext"
-fi
+# 针对目标接口探测驱动 (仅当该接口 phy 支持 nl80211 时才启用)
+WPA_DRIVER=$(detect_wpa_driver "${WIFI_IFACE}")
 info "使用 wpa_supplicant 驱动: ${WPA_DRIVER}"
 
 echo "$WPA_DRIVER" > "$WPA_DRIVER_CONF"
@@ -245,14 +245,11 @@ fi
 # ============================================================
 step "6/10 — DHCP 获取 IP 地址"
 
-dhclient -r ${WIFI_IFACE} 2>/dev/null || true
-sleep 1
-
-info "运行 dhclient ${WIFI_IFACE} ..."
-if dhclient -v -1 -timeout 30 ${WIFI_IFACE} 2>&1 | tail -5; then
-    ok "DHCP 成功"
+info "运行 DHCP 客户端获取 IP (${WIFI_IFACE}) ..."
+if run_dhcp "${WIFI_IFACE}"; then
+    ok "DHCP 客户端执行完成"
 else
-    warn "dhclient 返回非零, 检查 IP ..."
+    die "未找到可用的 DHCP 客户端 (dhclient / dhcpcd / udhcpc), 请安装其一"
 fi
 
 IP_ADDR=$(ip -4 addr show ${WIFI_IFACE} 2>/dev/null | awk '/inet /{print $2}')
@@ -281,8 +278,8 @@ if [ -z "$WIFI_GW" ]; then
 fi
 
 if [ -z "$WIFI_GW" ]; then
-    WIFI_GW=$(echo "$IP_ADDR" | awk -F'[./]' '{printf "%s.%s.%s.1", $1, $2, $3}')
-    warn "无法自动检测网关, 从 IP 推断: ${WIFI_GW}"
+    WIFI_GW=$(infer_gateway "$IP_ADDR")
+    warn "无法自动检测网关, 从 IP/掩码推断: ${WIFI_GW}"
 fi
 
 ok "WiFi 网关: ${WIFI_GW}"
@@ -319,43 +316,20 @@ fi
 # ============================================================
 step "8/10 — 更新 DNS 配置"
 
-info "写入 /etc/resolv.conf ..."
+info "更新 DNS 配置 ..."
 
-if [ -f /etc/resolv.conf ] && [ ! -f /etc/resolv.conf.bak ]; then
-    cp /etc/resolv.conf /etc/resolv.conf.bak 2>/dev/null || true
+# 备份原 resolv.conf (symlink 也一并备份指向, 便于回退)
+if [ -e /etc/resolv.conf ] && [ ! -e /etc/resolv.conf.bak ]; then
+    cp -P /etc/resolv.conf /etc/resolv.conf.bak 2>/dev/null || true
 fi
 
-# 检测 systemd-resolved
-if systemctl is-active systemd-resolved &>/dev/null; then
-    warn "检测到 systemd-resolved, 使用 resolvconf 适配"
-    if command -v resolvconf &>/dev/null; then
-        echo -e "nameserver ${WIFI_GW}\nnameserver 114.114.114.114\nnameserver 8.8.8.8" | resolvconf -a ${WIFI_IFACE} 2>/dev/null && ok "已通过 resolvconf 更新 DNS"
-    else
-        warn "resolvconf 不可用, 直接覆写 /etc/resolv.conf (可能与 systemd-resolved 冲突)"
-        cat > /etc/resolv.conf <<EOF
-# DNS 配置 — 由 deploy.sh 自动生成
-# 生成时间: $(date '+%Y-%m-%d %H:%M:%S')
-
-nameserver ${WIFI_GW}
-nameserver 114.114.114.114
-nameserver 8.8.8.8
-EOF
-    fi
-else
-    cat > /etc/resolv.conf <<EOF
-# DNS 配置 — 由 deploy.sh 自动生成
-# 生成时间: $(date '+%Y-%m-%d %H:%M:%S')
-
-nameserver ${WIFI_GW}
-nameserver 114.114.114.114
-nameserver 8.8.8.8
-EOF
-fi
+# 统一交由公共函数处理 (自动识别 systemd-resolved / resolvconf / symlink)
+write_resolv_conf "${WIFI_GW}" "${WIFI_IFACE}"
 
 ok "DNS 已更新:"
-info "  nameserver ${WIFI_GW}"
-info "  nameserver 114.114.114.114"
-info "  nameserver 8.8.8.8"
+for ns in ${WIFI_GW} ${DNS_SERVERS}; do
+    info "  nameserver ${ns}"
+done
 
 # ============================================================
 # 步骤 9: 安装 systemd 开机自启服务
@@ -390,8 +364,18 @@ done
 
 WIFI_GW=$(ip route show dev ${WIFI_IFACE} 2>/dev/null | awk '/default/{print $3; exit}')
 if [ -z "$WIFI_GW" ]; then
-    IP_ADDR=$(ip -4 addr show ${WIFI_IFACE} 2>/dev/null | awk '/inet /{print $2}')
-    WIFI_GW=$(echo "$IP_ADDR" | awk -F'[./]' '{printf "%s.%s.%s.1", $1, $2, $3}')
+    IP_CIDR=$(ip -4 addr show ${WIFI_IFACE} 2>/dev/null | awk '/inet /{print $2; exit}')
+    IP_ADDR="${IP_CIDR%%/*}"
+    PREFIX="${IP_CIDR##*/}"
+    if [[ "$PREFIX" =~ ^[0-9]+$ ]] && [ -n "$IP_ADDR" ]; then
+        IFS=. read -r o1 o2 o3 o4 <<< "$IP_ADDR"
+        ipnum=$(( (o1<<24)+(o2<<16)+(o3<<8)+o4 ))
+        mask=$(( 0xFFFFFFFF << (32-PREFIX) & 0xFFFFFFFF ))
+        gw=$(( (ipnum & mask) + 1 ))
+        WIFI_GW=$(printf "%d.%d.%d.%d" $(((gw>>24)&255)) $(((gw>>16)&255)) $(((gw>>8)&255)) $((gw&255)))
+    else
+        WIFI_GW=$(echo "$IP_ADDR" | awk -F. '{printf "%s.%s.%s.1", $1, $2, $3}')
+    fi
 fi
 [ -z "$WIFI_GW" ] && exit 1
 
@@ -410,8 +394,10 @@ if ping -c 2 -W 3 -I ${WIFI_IFACE} ${WIFI_GW} &>/dev/null; then
 fi
 
 if systemctl is-active systemd-resolved &>/dev/null && command -v resolvconf &>/dev/null; then
-    echo -e "nameserver ${WIFI_GW}\nnameserver 114.114.114.114\nnameserver 8.8.8.8" | resolvconf -a ${WIFI_IFACE} 2>/dev/null || true
+    printf 'nameserver %s\nnameserver 114.114.114.114\nnameserver 8.8.8.8\n' "${WIFI_GW}" | resolvconf -a ${WIFI_IFACE} 2>/dev/null || true
 else
+    # /etc/resolv.conf 为 symlink 时先移除, 避免写穿到 /run 而重启失效
+    [ -L /etc/resolv.conf ] && rm -f /etc/resolv.conf
     cat > /etc/resolv.conf <<DNS_EOF
 nameserver ${WIFI_GW}
 nameserver 114.114.114.114

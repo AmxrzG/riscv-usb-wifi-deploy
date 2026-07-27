@@ -1,2 +1,5 @@
-# RTL8188EUS USB WiFi adapter — auto-load driver on plug
+# RTL8188EUS / RTL8188EU USB WiFi adapter — auto-load driver on plug
+# 覆盖常见的 RTL8188E 系列 USB ID; 如你的适配器 ID 不在列表, 用 `lsusb` 查看后补充一行
 ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="8179", RUN+="/sbin/modprobe 8188eu"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="0179", RUN+="/sbin/modprobe 8188eu"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="ffef", RUN+="/sbin/modprobe 8188eu"
