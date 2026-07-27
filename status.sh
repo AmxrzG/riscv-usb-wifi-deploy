@@ -184,7 +184,7 @@ if command -v nmcli &>/dev/null; then
     info "NM 整体状态: ${NM_STATE:-N/A}"
 
     if [ -n "$WIFI_IFACE" ]; then
-        NM_DEV_STATUS=$(nmcli device status 2>/dev/null | grep -E "^${WIFI_IFACE}\s" | awk -F'  +' '{for(i=1;i<=NF;i++) printf $i" | "; print ""}')
+        NM_DEV_STATUS=$(nmcli device status 2>/dev/null | grep -E "^${WIFI_IFACE}[[:space:]]" | awk -F'  +' '{for(i=1;i<=NF;i++) printf $i" | "; print ""}')
         if [ -n "$NM_DEV_STATUS" ]; then
             info "NM 设备状态: ${NM_DEV_STATUS}"
             NM_MANAGED=$(nmcli device show "${WIFI_IFACE}" 2>/dev/null | awk '/GENERAL.NM-MANAGED/{print $2}')

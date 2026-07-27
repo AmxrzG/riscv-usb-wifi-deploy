@@ -29,18 +29,7 @@ else
 fi
 
 # --- 输入校验 (防止注入 wpa_supplicant 配置) ---
-case "$SSID" in
-    *\"*) die "SSID 不能包含双引号" ;;
-    *$'\n'*) die "SSID 不能包含换行符" ;;
-esac
-case "$PSK" in
-    *\"*) die "PSK 不能包含双引号" ;;
-    *$'\n'*) die "PSK 不能包含换行符" ;;
-esac
-PSK_LEN=${#PSK}
-if [ "$PSK_LEN" -lt 8 ] || [ "$PSK_LEN" -gt 63 ]; then
-    die "WPA-PSK 密码长度须为 8-63 个字符 (当前 ${PSK_LEN})"
-fi
+validate_ssid_psk "$SSID" "$PSK"
 
 # --- 路径常量 ---
 WPA_CONF="/etc/wpa_supplicant/wpa_wifi.conf"
@@ -355,10 +344,36 @@ done
 [ -z "$WIFI_IFACE" ] && WIFI_IFACE=$(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^(wlan|wlx)' | head -1)
 [ -z "$WIFI_IFACE" ] && exit 1
 
+# 上游 DNS (与 deploy.sh/lib 保持一致的默认值, 可通过环境变量覆盖)
+DNS_SERVERS="${DNS_SERVERS:-114.114.114.114 8.8.8.8}"
+
+# DHCP 客户端回退 (与 deploy.sh 的 run_dhcp 保持一致): dhclient → dhcpcd → udhcpc
+run_dhcp() {
+    local iface="$1"
+    if command -v dhclient &>/dev/null; then
+        dhclient -r "$iface" 2>/dev/null || true
+        dhclient -1 -timeout 30 "$iface" 2>&1 | tail -3
+        return 0
+    elif command -v dhcpcd &>/dev/null; then
+        dhcpcd -t 30 -w "$iface" 2>&1 | tail -3
+        return 0
+    elif command -v udhcpc &>/dev/null; then
+        timeout 30 udhcpc -i "$iface" -n -q 2>&1 | tail -3
+        return 0
+    fi
+    return 1
+}
+
 for i in $(seq 1 30); do
     ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | grep -q "inet " && break
     sleep 1
 done
+
+# 确保已通过任一 DHCP 客户端获取 IP (与 deploy.sh 的 run_dhcp 一致, 开机不依赖 dhclient)
+IP_ADDR=$(ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | awk '/inet /{print $2; exit}')
+if [ -z "$IP_ADDR" ]; then
+    run_dhcp "${WIFI_IFACE}" || true
+fi
 
 WIFI_GW=$(ip route show dev "${WIFI_IFACE}" 2>/dev/null | awk '/default/{print $3; exit}')
 if [ -z "$WIFI_GW" ]; then
@@ -392,15 +407,14 @@ if ping -c 2 -W 3 -I "${WIFI_IFACE}" "${WIFI_GW}" &>/dev/null; then
 fi
 
 if systemctl is-active systemd-resolved &>/dev/null && command -v resolvconf &>/dev/null; then
-    printf 'nameserver %s\nnameserver 114.114.114.114\nnameserver 8.8.8.8\n' "${WIFI_GW}" | resolvconf -a "${WIFI_IFACE}" 2>/dev/null || true
+    printf 'nameserver %s\n' "${WIFI_GW}" ${DNS_SERVERS} | resolvconf -a "${WIFI_IFACE}" 2>/dev/null || true
 else
     # /etc/resolv.conf 为 symlink 时先移除, 避免写穿到 /run 而重启失效
     [ -L /etc/resolv.conf ] && rm -f /etc/resolv.conf
-    cat > /etc/resolv.conf <<DNS_EOF
-nameserver ${WIFI_GW}
-nameserver 114.114.114.114
-nameserver 8.8.8.8
-DNS_EOF
+    {
+        echo "nameserver ${WIFI_GW}"
+        for ns in ${DNS_SERVERS}; do echo "nameserver ${ns}"; done
+    } > /etc/resolv.conf
 fi
 ROUTE_EOF
 chmod +x "$ROUTE_SCRIPT"
@@ -428,10 +442,11 @@ ExecStartPre=/bin/sh -c 'i=0; while [ \$i -lt 60 ]; do [ -e /sys/class/net/${WIF
 ExecStartPre=-/bin/mkdir -p /var/run/wpa_supplicant
 ExecStartPre=-/sbin/ip link set ${WIFI_IFACE} up
 ExecStart=/sbin/wpa_supplicant -B -i ${WIFI_IFACE} -c ${WPA_CONF} -D ${WPA_DRV_FROM_CONF} -f ${WPA_LOG}
-# 等待关联完成 (最长 30 秒) 再发起 DHCP, 代替固定 sleep
+# 等待关联完成 (最长 30 秒) 再进入路由脚本, 代替固定 sleep
 ExecStartPost=-/bin/sh -c 'i=0; while [ \$i -lt 30 ]; do wpa_cli -i ${WIFI_IFACE} status 2>/dev/null | grep -q "wpa_state=COMPLETED" && exit 0; i=\$((i+1)); sleep 1; done; exit 0'
-ExecStartPost=-/sbin/dhclient -1 -timeout 30 ${WIFI_IFACE}
+# DHCP + 默认路由 + DNS 统一由路由脚本处理 (支持 dhclient/dhcpcd/udhcpc 回退)
 ExecStartPost=${ROUTE_SCRIPT}
+ExecStop=-/sbin/wpa_cli -i ${WIFI_IFACE} terminate
 ExecStop=-/sbin/dhclient -r ${WIFI_IFACE}
 ExecStop=-/sbin/ip link set ${WIFI_IFACE} down
 

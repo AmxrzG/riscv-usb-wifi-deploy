@@ -33,13 +33,10 @@ echo -e "${CYAN}==========================================${NC}"
 
 # --- 停止并禁用服务 ---
 step "1/5 — 停止并禁用 systemd 服务"
-if systemctl list-unit-files 2>/dev/null | grep -q "^${SYSTEMD_SERVICE}.service"; then
-    systemctl stop "$SYSTEMD_SERVICE" 2>/dev/null || true
-    systemctl disable "$SYSTEMD_SERVICE" 2>/dev/null || true
-    ok "服务已停止并取消开机自启"
-else
-    info "服务未安装, 跳过"
-fi
+# 直接 stop/disable (|| true), 不依赖 list-unit-files 判定, 未 daemon-reload 索引时也可清理
+systemctl stop "$SYSTEMD_SERVICE" 2>/dev/null || true
+systemctl disable "$SYSTEMD_SERVICE" 2>/dev/null || true
+ok "服务已停止并取消开机自启 (若未安装则跳过)"
 
 # --- 终止 wpa_supplicant ---
 step "2/5 — 终止 wpa_supplicant"
@@ -60,6 +57,10 @@ for f in "$SYSTEMD_FILE" "$ROUTE_SCRIPT" "$WPA_DRIVER_CONF" "$NM_CONF" "$UDEV_RU
 done
 systemctl daemon-reload 2>/dev/null || true
 udevadm control --reload-rules 2>/dev/null || true
+# 触发 udev 重新枚举, 使删除的规则立即生效 (USB 适配器不再被本规则处理)
+udevadm trigger --subsystem-match=usb 2>/dev/null || true
+# NetworkManager 重新接管接口 (恢复被 unmanaged 的设备)
+systemctl reload NetworkManager 2>/dev/null || true
 
 # --- 恢复 resolv.conf 备份 ---
 step "4/5 — 恢复 DNS 配置"

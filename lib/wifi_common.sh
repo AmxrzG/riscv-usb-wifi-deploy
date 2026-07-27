@@ -6,12 +6,17 @@
 # ============================================================
 
 # --- 颜色定义 ---
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-CYAN='\033[0;36m'
-NC='\033[0m'
+# 非 TTY (管道/systemd 日志/重定向) 或设置 NO_COLOR 时禁用颜色, 避免日志出现转义码
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    RED='\033[0;31m'
+    GREEN='\033[0;32m'
+    YELLOW='\033[1;33m'
+    BLUE='\033[0;34m'
+    CYAN='\033[0;36m'
+    NC='\033[0m'
+else
+    RED=''; GREEN=''; YELLOW=''; BLUE=''; CYAN=''; NC=''
+fi
 
 # --- 辅助函数 ---
 ok()   { echo -e "  ${GREEN}[OK]${NC} $1"; }
@@ -21,6 +26,25 @@ info() { echo -e "  ${CYAN}[INFO]${NC} $1"; }
 step() { echo -e "\n${BLUE}>>> 步骤 $1 <<<${NC}"; }
 header() { echo -e "\n${BLUE}========================================${NC}"; echo -e "${BLUE}  $1${NC}"; echo -e "${BLUE}========================================${NC}"; }
 die()  { err "$1"; exit 1; }
+
+# --- 校验 SSID / PSK (防止注入 wpa_supplicant 配置, 约束 WPA-PSK 长度) ---
+# 用法: validate_ssid_psk <SSID> <PSK>
+# 在 setup.sh 与 deploy.sh 共用, 避免编译数分钟后才发现密码非法
+validate_ssid_psk() {
+    local ssid="$1" psk="$2"
+    case "$ssid" in
+        *\"*) die "SSID 不能包含双引号" ;;
+        *$'\n'*) die "SSID 不能包含换行符" ;;
+    esac
+    case "$psk" in
+        *\"*) die "PSK 不能包含双引号" ;;
+        *$'\n'*) die "PSK 不能包含换行符" ;;
+    esac
+    local len=${#psk}
+    if [ "$len" -lt 8 ] || [ "$len" -gt 63 ]; then
+        die "WPA-PSK 密码长度须为 8-63 个字符 (当前 ${len})"
+    fi
+}
 
 # --- PSK 脱敏 (对含 psk= 的行做脱敏, 供日志/配置回显复用) ---
 mask_psk() {

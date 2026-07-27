@@ -30,6 +30,10 @@ else
 fi
 DRIVER_SRC="${3:-}"
 
+# 提前校验 SSID/PSK, 避免驱动编译数分钟后才发现密码非法
+# (validate_ssid_psk 在 lib/wifi_common.sh 中定义)
+validate_ssid_psk "$SSID" "$PSK"
+
 KERNEL_REL="$(uname -r)"
 DRIVER_BUILD_DIR="/usr/local/src/rtl8188eus"
 FIRMWARE_FILE="/lib/firmware/rtlwifi/rtl8188eufw.bin"
@@ -62,9 +66,7 @@ else
     warn "非 apt 系发行版, 请自行确保已安装: gcc/make/内核头文件/wpa_supplicant/dhclient/iw"
 fi
 
-[ -e "/lib/modules/${KERNEL_REL}/build" ] \
-    || die "缺少内核构建目录 /lib/modules/${KERNEL_REL}/build, 无法编译驱动"
-ok "编译环境就绪"
+ok "依赖处理完成"
 
 # ============================================================
 # 步骤 2: 获取驱动源码
@@ -84,6 +86,9 @@ if [ "$NEED_BUILD" = "1" ]; then
         ok "使用本地驱动源码: ${DRIVER_BUILD_DIR}"
     elif [ -d "${DRIVER_BUILD_DIR}/.git" ]; then
         ok "复用已有源码目录: ${DRIVER_BUILD_DIR}"
+    elif [ -d "$DRIVER_BUILD_DIR" ]; then
+        # 已存在但非 git 仓库 (如上次 clone 中断残留 / 手动解压的 tarball)
+        warn "目录 ${DRIVER_BUILD_DIR} 已存在但非 git 仓库, 直接使用已有源码"
     else
         # 内核 >= 6.6 使用 gglluukk 分支, 否则 aircrack-ng 主线
         KMAJ="${KERNEL_REL%%.*}"
@@ -107,8 +112,12 @@ fi
 step "3/6 — 编译并安装驱动"
 
 if [ "$NEED_BUILD" = "1" ]; then
+    # 内核构建目录检查放在此处 (而非步骤1), 这样"驱动已安装只需重连"时
+    # 即使板卡镜像删除了内核头文件也不会被阻断
+    [ -e "/lib/modules/${KERNEL_REL}/build" ] \
+        || die "缺少内核构建目录 /lib/modules/${KERNEL_REL}/build, 无法编译驱动 (FORCE_REBUILD=1 时才会尝试编译)"
     info "板端 native 编译中 (可能需要几分钟) ..."
-    make -C "$DRIVER_BUILD_DIR" -j"$(nproc)" \
+    make -C "$DRIVER_BUILD_DIR" -j"$(nproc 2>/dev/null || echo 1)" \
         || die "编译失败; 请确认内核头文件与驱动分支匹配 (6.6+ 用 gglluukk 分支)"
     make -C "$DRIVER_BUILD_DIR" install || die "make install 失败"
     depmod -a

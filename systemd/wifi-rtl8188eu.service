@@ -1,5 +1,8 @@
 [Unit]
 Description=RTL8188EUS WiFi auto-connect
+# 注意: 本文件是手动部署时的参考模板 (接口名/wlan0 与驱动 wext 为硬编码)。
+# 实际部署请用 ./deploy.sh, 它会动态生成 /etc/systemd/system/wifi-rtl8188eu.service
+# (接口名、驱动、ExecStop 终止 wpa 均一致), 以本文件为准时的行为可能脱节。
 Wants=network-pre.target
 After=network-pre.target systemd-udevd.service local-fs.target
 StartLimitIntervalSec=300
@@ -15,10 +18,11 @@ ExecStartPre=/bin/sh -c 'i=0; while [ $i -lt 60 ]; do [ -e /sys/class/net/wlan0 
 ExecStartPre=-/bin/mkdir -p /var/run/wpa_supplicant
 ExecStartPre=-/sbin/ip link set wlan0 up
 ExecStart=/sbin/wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/wpa_wifi.conf -D wext -f /var/log/wpa_wifi.log
-# 等待关联完成 (最长 30 秒) 再发起 DHCP, 代替固定 sleep
+# 等待关联完成 (最长 30 秒) 再进入路由脚本, 代替固定 sleep
 ExecStartPost=-/bin/sh -c 'i=0; while [ $i -lt 30 ]; do wpa_cli -i wlan0 status 2>/dev/null | grep -q "wpa_state=COMPLETED" && exit 0; i=$((i+1)); sleep 1; done; exit 0'
-ExecStartPost=-/sbin/dhclient -1 -timeout 30 wlan0
+# DHCP + 默认路由 + DNS 统一由路由脚本处理 (支持 dhclient/dhcpcd/udhcpc 回退)
 ExecStartPost=/usr/local/bin/wifi-route-setup.sh
+ExecStop=-/sbin/wpa_cli -i wlan0 terminate
 ExecStop=-/sbin/dhclient -r wlan0
 ExecStop=-/sbin/ip link set wlan0 down
 
