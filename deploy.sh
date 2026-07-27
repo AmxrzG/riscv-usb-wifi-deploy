@@ -51,7 +51,7 @@ echo -e "  密码:      ${GREEN}******${NC}"
 # ============================================================
 step "1/10 — 检查 8188eu 驱动"
 
-LSMOD_CACHE=$(lsmod 2>/dev/null)
+LSMOD_CACHE=$(lsmod 2>/dev/null || true)
 if echo "$LSMOD_CACHE" | grep -q 8188eu; then
     ok "8188eu 驱动已加载"
 else
@@ -60,7 +60,7 @@ else
         ok "8188eu 驱动加载成功"
     else
         warn "modprobe 失败, 尝试 insmod ..."
-        KO_FILE=$(find "/lib/modules/$(uname -r)" -name "8188eu.ko*" 2>/dev/null | head -1)
+        KO_FILE=$(find "/lib/modules/$(uname -r)" -name "8188eu.ko" 2>/dev/null | head -1 || true)
         if [ -n "$KO_FILE" ]; then
             if insmod "$KO_FILE" 2>/dev/null; then
                 ok "insmod ${KO_FILE} 成功"
@@ -169,14 +169,14 @@ step "5/10 — 启动 wpa_supplicant"
 wpa_cli -i "${WIFI_IFACE}" terminate &>/dev/null || true
 sleep 1
 # 兜底: 精确匹配 "-i <iface>" 参数的残留进程
-WPA_PIDS=$(pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}\b" 2>/dev/null || true)
+WPA_PIDS=$(pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}([ ]|$)" 2>/dev/null || true)
 if [ -n "$WPA_PIDS" ]; then
     info "终止残留 wpa_supplicant 进程: ${WPA_PIDS}"
     for pid in $WPA_PIDS; do
         kill "$pid" 2>/dev/null || true
     done
     sleep 2
-    WPA_PIDS=$(pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}\b" 2>/dev/null || true)
+    WPA_PIDS=$(pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}([ ]|$)" 2>/dev/null || true)
     for pid in $WPA_PIDS; do
         kill -9 "$pid" 2>/dev/null || true
     done
@@ -188,17 +188,17 @@ WPA_DRIVER=$(detect_wpa_driver "${WIFI_IFACE}")
 info "使用 wpa_supplicant 驱动: ${WPA_DRIVER}"
 
 info "启动 wpa_supplicant ..."
-wpa_supplicant -B -i "${WIFI_IFACE}" -c "${WPA_CONF}" -D "${WPA_DRIVER}" -f "${WPA_LOG}" 2>/dev/null
+wpa_supplicant -B -i "${WIFI_IFACE}" -c "${WPA_CONF}" -D "${WPA_DRIVER}" -f "${WPA_LOG}" 2>/dev/null || true
 
 sleep 5
 
-if pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}\b" &>/dev/null; then
+if pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}([ ]|$)" &>/dev/null; then
     ok "wpa_supplicant 已启动"
 else
     warn "启动失败, 尝试仅使用 wext 驱动 ..."
-    wpa_supplicant -B -i "${WIFI_IFACE}" -c "${WPA_CONF}" -D wext -f "${WPA_LOG}" 2>/dev/null
+    wpa_supplicant -B -i "${WIFI_IFACE}" -c "${WPA_CONF}" -D wext -f "${WPA_LOG}" 2>/dev/null || true
     sleep 5
-    if pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}\b" &>/dev/null; then
+    if pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}([ ]|$)" &>/dev/null; then
         ok "wpa_supplicant (wext) 已启动"
         WPA_DRIVER="wext"
     else
@@ -220,8 +220,8 @@ echo ""
 
 if $ASSOCIATED; then
     ok "WiFi 已关联成功"
-    BSSID=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/bssid=/{print $2}')
-    FREQ=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/freq=/{print $2}')
+    BSSID=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/bssid=/{print $2}' || true)
+    FREQ=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/freq=/{print $2}' || true)
     info "BSSID: ${BSSID:-N/A} | 频率: ${FREQ:-N/A} MHz"
 else
     warn "30 秒内未完成关联, 继续 DHCP 尝试 ..."
@@ -236,10 +236,10 @@ info "运行 DHCP 客户端获取 IP (${WIFI_IFACE}) ..."
 if run_dhcp "${WIFI_IFACE}"; then
     ok "DHCP 客户端执行完成"
 else
-    die "未找到可用的 DHCP 客户端 (dhclient / dhcpcd / udhcpc), 请安装其一"
+    warn "DHCP 客户端返回非零 (可能未获取到 IP, 继续检查 ...)"
 fi
 
-IP_ADDR=$(ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | awk '/inet /{print $2}')
+IP_ADDR=$(ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | awk '/inet /{print $2}' || true)
 if [ -n "$IP_ADDR" ]; then
     ok "IP 地址: ${IP_ADDR}"
 else
@@ -263,17 +263,19 @@ ok "WiFi 网关: ${WIFI_GW:-N/A}"
 # 先确保 WiFi 默认路由存在 (metric 100, 与既有路由共存, 不先删旧路由)
 if ip route show default dev "${WIFI_IFACE}" 2>/dev/null | grep -q default; then
     ok "默认路由已存在 (通过 ${WIFI_IFACE})"
-else
+elif [ -n "$WIFI_GW" ]; then
     info "添加默认路由 via ${WIFI_GW} dev ${WIFI_IFACE} (metric 100) ..."
     if ip route add default via "${WIFI_GW}" dev "${WIFI_IFACE}" metric 100 2>/dev/null; then
         ok "默认路由添加成功"
     else
         warn "添加默认路由失败 (可能已存在)"
     fi
+else
+    warn "网关为空, 跳过默认路由添加"
 fi
 
 # 验证 WiFi 网关确实可达后, 才移除其他接口的默认路由 (防止误删有线路由导致 SSH 失联)
-if ping -c 2 -W 3 -I "${WIFI_IFACE}" "${WIFI_GW}" &>/dev/null; then
+if [ -n "$WIFI_GW" ] && ping -c 2 -W 3 -I "${WIFI_IFACE}" "${WIFI_GW}" &>/dev/null; then
     ok "WiFi 网关连通性验证通过, 切换默认路由到 ${WIFI_IFACE}"
     ip -o route show default 2>/dev/null | while read -r line; do
         iface=$(echo "$line" | awk '{for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}')
@@ -283,7 +285,7 @@ if ping -c 2 -W 3 -I "${WIFI_IFACE}" "${WIFI_GW}" &>/dev/null; then
         fi
     done
 else
-    warn "WiFi 网关 ${WIFI_GW} 不可达, 保留原有默认路由 (避免 SSH 失联)"
+    warn "WiFi 网关 ${WIFI_GW:-N/A} 不可达, 保留原有默认路由 (避免 SSH 失联)"
     warn "WiFi 恢复后可手动切换: sudo ip route del default dev <有线接口>"
 fi
 
@@ -303,8 +305,9 @@ fi
 write_resolv_conf "${WIFI_GW}" "${WIFI_IFACE}"
 
 ok "DNS 已更新:"
-# 此处 DNS_SERVERS 有意不加引号: 按空格分词遍历多个 DNS
-for ns in "${WIFI_GW}" ${DNS_SERVERS}; do
+# 遍历网关 + DNS_SERVERS 中的每个 nameserver
+for ns in "${WIFI_GW}" ${DNS_SERVERS:-}; do
+    [ -n "$ns" ] || continue
     info "  nameserver ${ns}"
 done
 
@@ -438,10 +441,10 @@ systemctl enable "${SYSTEMD_SERVICE}" 2>/dev/null && ok "开机自启已启用" 
 step "10/10 — 验证连通性"
 
 echo -n "  "
-if ping -c 3 -W 5 "${WIFI_GW}" &>/dev/null; then
+if [ -n "$WIFI_GW" ] && ping -c 3 -W 5 "${WIFI_GW}" &>/dev/null; then
     ok "网关 ${WIFI_GW} 可达"
 else
-    err "网关 ${WIFI_GW} 不可达"
+    err "网关 ${WIFI_GW:-N/A} 不可达"
 fi
 
 echo -n "  "
@@ -468,8 +471,8 @@ echo -e "${GREEN}==========================================${NC}"
 echo -e "  接口:     ${WIFI_IFACE}"
 echo -e "  SSID:     ${SSID}"
 echo -e "  IP:       ${IP_ADDR}"
-echo -e "  网关:     ${WIFI_GW}"
-echo -e "  DNS:      ${WIFI_GW} / 114.114.114.114 / 8.8.8.8"
+echo -e "  网关:     ${WIFI_GW:-N/A}"
+echo -e "  DNS:      ${WIFI_GW:-N/A} / ${DNS_SERVERS}"
 echo -e "  配置:     ${WPA_CONF}"
 echo -e "  服务:     ${SYSTEMD_SERVICE}.service (已启用开机自启)"
 echo -e "  路由脚本: ${ROUTE_SCRIPT}"

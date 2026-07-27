@@ -153,18 +153,23 @@ detect_wifi_gw() {
 # --- DHCP 获取 IP (自动回退 dhclient → dhcpcd → udhcpc) ---
 # 用法: run_dhcp <iface>
 # 各分支均带超时, 避免 DHCP 服务器不可达时无限阻塞
+# 返回: 0 = 找到并执行了 DHCP 客户端; 1 = 无可用客户端
+# 注意: DHCP 客户端本身的成败由调用方通过检查 IP 地址判定
 run_dhcp() {
-    local iface="$1"
+    local iface="$1" rc
     if command -v dhclient &>/dev/null; then
         dhclient -r "$iface" 2>/dev/null || true
         dhclient -1 -timeout 30 "$iface" 2>&1 | tail -5
-        return 0
+        rc=${PIPESTATUS[0]}
+        return "$rc"
     elif command -v dhcpcd &>/dev/null; then
         dhcpcd -t 30 -w "$iface" 2>&1 | tail -5
-        return 0
+        rc=${PIPESTATUS[0]}
+        return "$rc"
     elif command -v udhcpc &>/dev/null; then
         timeout 30 udhcpc -i "$iface" -n -q 2>&1 | tail -5
-        return 0
+        rc=${PIPESTATUS[0]}
+        return "$rc"
     fi
     return 1
 }

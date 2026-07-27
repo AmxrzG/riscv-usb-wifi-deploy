@@ -22,6 +22,7 @@ require_root
 SSID="${1:?用法: sudo $0 <SSID> [PSK] [驱动源码目录]}"
 if [ -n "${2:-}" ]; then
     PSK="$2"
+    warn "通过命令行传入 PSK 会留在 shell 历史与进程列表中, 建议省略第 2 参数改用交互输入"
 elif [ -n "${WIFI_PSK:-}" ]; then
     PSK="$WIFI_PSK"
 else

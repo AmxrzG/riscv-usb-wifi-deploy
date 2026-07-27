@@ -32,7 +32,7 @@ fi
 # ============================================================
 header "2. 8188eu 驱动检查"
 
-LSMOD_CACHE=$(lsmod 2>/dev/null)
+LSMOD_CACHE=$(lsmod 2>/dev/null || true)
 if echo "$LSMOD_CACHE" | grep -q 8188eu; then
     DRV_LINE=$(echo "$LSMOD_CACHE" | grep 8188eu)
     DRV_SIZE=$(echo "$DRV_LINE" | awk '{print $2}')
@@ -44,7 +44,7 @@ else
         warn "模块存在于系统中，可尝试: sudo modprobe 8188eu"
     else
         err "模块不在 modprobe 搜索路径中，可能需要编译安装"
-        FOUND_KO=$(find "/lib/modules/$(uname -r)" -name "8188eu.ko*" 2>/dev/null | head -1)
+        FOUND_KO=$(find "/lib/modules/$(uname -r)" -name "8188eu.ko" 2>/dev/null | head -1 || true)
         if [ -n "$FOUND_KO" ]; then
             info "找到 .ko 文件: ${FOUND_KO}"
             warn "可尝试: sudo insmod ${FOUND_KO}"
@@ -67,15 +67,15 @@ if [ -n "$WIFI_IFACE" ]; then
         err "接口状态: ${IFSTATE}"
     fi
 
-    IP_ADDR=$(ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | awk '/inet /{print $2}')
+    IP_ADDR=$(ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | awk '/inet /{print $2}' || true)
     if [ -n "$IP_ADDR" ]; then
         ok "IP 地址: ${IP_ADDR}"
     else
         warn "未获取到 IP 地址"
     fi
 
-    BSSID=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/bssid=/{print $2}')
-    FREQ=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/freq=/{print $2}')
+    BSSID=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/bssid=/{print $2}' || true)
+    FREQ=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/freq=/{print $2}' || true)
     info "BSSID: ${BSSID:-N/A} | 频率: ${FREQ:-N/A} MHz"
 
     MAC_ADDR=$(ip link show "${WIFI_IFACE}" 2>/dev/null | awk '/link\/ether/{print $2}')
@@ -214,7 +214,7 @@ fi
 # ============================================================
 header "7. wpa_supplicant 进程"
 
-WPA_PID=$(pgrep -f wpa_supplicant 2>/dev/null | head -1)
+WPA_PID=$(pgrep -f -- "wpa_supplicant.*-i" 2>/dev/null | head -1)
 if [ -n "$WPA_PID" ]; then
     ok "wpa_supplicant 正在运行 (PID: ${WPA_PID})"
     WPA_CMD=$(ps -p "${WPA_PID}" -o args= 2>/dev/null)
@@ -260,8 +260,8 @@ echo "$LSMOD_CACHE" | grep -q 8188eu;          count_check "$?" fail
 [ -n "${IP_ADDR:-}" ];                         count_check "$?" warn
 [ -n "$DEFAULT_GW" ];                          count_check "$?" warn
 [ -n "${SSID:-}" ];                            count_check "$?" warn
-ping -c 1 -W 3 8.8.8.8 &>/dev/null;            count_check "$?" fail
-ping -c 1 -W 3 baidu.com &>/dev/null;          count_check "$?" warn
+ping -c 1 -W 2 8.8.8.8 &>/dev/null;            count_check "$?" fail
+ping -c 1 -W 2 baidu.com &>/dev/null;          count_check "$?" warn
 
 echo -e "  ${GREEN}通过: ${TOTAL_OK}${NC}  ${YELLOW}警告: ${TOTAL_WARN}${NC}  ${RED}失败: ${TOTAL_FAIL}${NC}"
 echo ""
