@@ -43,8 +43,12 @@ make && sudo make install
 ```bash
 git clone https://github.com/<you>/riscv-usb-wifi-deploy.git
 cd riscv-usb-wifi-deploy
-sudo ./deploy.sh <SSID> <PSK>
+sudo ./deploy.sh <SSID>          # 密码交互式输入 (推荐, 不留 shell 历史)
+# 或: sudo WIFI_PSK=<PSK> ./deploy.sh <SSID>
+# 或: sudo ./deploy.sh <SSID> <PSK>
 ```
+
+> 提示：也可使用 `sudo ./setup.sh <SSID>` 一键完成驱动编译 + 部署全流程。
 
 `deploy.sh` 会自动完成：
 1. 加载 8188eu 驱动模块
@@ -159,7 +163,8 @@ make && sudo make install
 ```bash
 git clone https://github.com/<you>/riscv-usb-wifi-deploy.git
 cd riscv-usb-wifi-deploy
-sudo ./deploy.sh <SSID> <PSK>
+sudo ./deploy.sh <SSID>          # PSK entered interactively (recommended)
+# or: sudo WIFI_PSK=<PSK> ./deploy.sh <SSID>
 ```
 
 ### 3. Check status

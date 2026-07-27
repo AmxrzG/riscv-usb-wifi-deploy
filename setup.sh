@@ -3,7 +3,8 @@
 # WiFi 一键初始化 + 部署脚本 — RISC-V Linux 板卡
 # 功能: 安装依赖 → 编译安装 8188eu 驱动 → 安装 udev 规则
 #       → 部署 WiFi 连接 (调用 deploy.sh) → 确认开机自启
-# 用法: sudo ./setup.sh <SSID> <PSK> [驱动源码目录]
+# 用法: sudo ./setup.sh <SSID> [PSK] [驱动源码目录]
+#   PSK 建议省略 (交互式输入不回显), 或通过环境变量 WIFI_PSK 传入
 # 环境变量:
 #   FORCE_REBUILD=1    驱动已安装时也强制重新编译
 #   DRIVER_REPO=<url>  自定义驱动仓库地址 (默认按内核版本自动选择)
@@ -18,8 +19,15 @@ trap 'err "Error at line $LINENO (exit $?)"' ERR
 
 require_root
 
-SSID="${1:?用法: sudo $0 <SSID> <PSK> [驱动源码目录]}"
-PSK="${2:?用法: sudo $0 <SSID> <PSK> [驱动源码目录]}"
+SSID="${1:?用法: sudo $0 <SSID> [PSK] [驱动源码目录]}"
+if [ -n "${2:-}" ]; then
+    PSK="$2"
+elif [ -n "${WIFI_PSK:-}" ]; then
+    PSK="$WIFI_PSK"
+else
+    read -rs -p "请输入 WiFi 密码 (输入不回显): " PSK
+    echo ""
+fi
 DRIVER_SRC="${3:-}"
 
 KERNEL_REL="$(uname -r)"
@@ -137,7 +145,8 @@ ok "udev 规则已安装: ${UDEV_RULE_DST}"
 # ============================================================
 step "5/6 — 部署 WiFi 连接 (deploy.sh)"
 
-bash "${SCRIPT_DIR}/deploy.sh" "$SSID" "$PSK"
+# 通过环境变量传递 PSK, 避免出现在进程列表中
+WIFI_PSK="$PSK" bash "${SCRIPT_DIR}/deploy.sh" "$SSID"
 
 # ============================================================
 # 步骤 6: 确认开机自启

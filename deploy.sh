@@ -2,21 +2,45 @@
 # ============================================================
 # WiFi 一键部署脚本 — RISC-V Linux 板卡
 # 功能: 一条命令完成 WiFi 驱动加载 → 连接 → 开机自启
-# 用法: sudo ./deploy.sh <SSID> <PSK>
-# 示例: sudo ./deploy.sh MyWiFi MyPass
+# 用法: sudo ./deploy.sh <SSID> [PSK]
+#   PSK 建议省略 (交互式输入不回显), 或通过环境变量 WIFI_PSK 传入,
+#   避免密码留在 shell 历史与进程列表中
+# 示例: sudo ./deploy.sh MyWiFi
 # ============================================================
 
 set -Eeuo pipefail
-trap 'err "Error at line $LINENO (exit $?)"' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "${SCRIPT_DIR}/lib/wifi_common.sh"
+trap 'err "Error at line $LINENO (exit $?)"' ERR
 
 require_root
 
-# --- 参数 (必填) ---
-SSID="${1:?用法: sudo $0 <SSID> <PSK>}"
-PSK="${2:?用法: sudo $0 <SSID> <PSK>}"
+# --- 参数 ---
+SSID="${1:?用法: sudo $0 <SSID> [PSK]  (PSK 可省略改为交互输入, 或用环境变量 WIFI_PSK)}"
+if [ -n "${2:-}" ]; then
+    PSK="$2"
+    warn "通过命令行传入 PSK 会留在 shell 历史与进程列表中, 建议省略第 2 参数改用交互输入"
+elif [ -n "${WIFI_PSK:-}" ]; then
+    PSK="$WIFI_PSK"
+else
+    read -rs -p "请输入 WiFi 密码 (输入不回显): " PSK
+    echo ""
+fi
+
+# --- 输入校验 (防止注入 wpa_supplicant 配置) ---
+case "$SSID" in
+    *\"*) die "SSID 不能包含双引号" ;;
+    *$'\n'*) die "SSID 不能包含换行符" ;;
+esac
+case "$PSK" in
+    *\"*) die "PSK 不能包含双引号" ;;
+    *$'\n'*) die "PSK 不能包含换行符" ;;
+esac
+PSK_LEN=${#PSK}
+if [ "$PSK_LEN" -lt 8 ] || [ "$PSK_LEN" -gt 63 ]; then
+    die "WPA-PSK 密码长度须为 8-63 个字符 (当前 ${PSK_LEN})"
+fi
 
 # --- 路径常量 ---
 WPA_CONF="/etc/wpa_supplicant/wpa_wifi.conf"
@@ -30,7 +54,7 @@ echo -e "${CYAN}==========================================${NC}"
 echo -e "${CYAN}  WiFi 一键部署 — RISC-V Linux${NC}"
 echo -e "${CYAN}==========================================${NC}"
 echo -e "  目标 SSID: ${GREEN}${SSID}${NC}"
-echo -e "  密码:      ${GREEN}${PSK//?/***}${NC}"
+echo -e "  密码:      ${GREEN}******${NC}"
 
 # ============================================================
 # 步骤 1: 检查/加载 8188eu 驱动
@@ -120,12 +144,17 @@ step "4/10 — 生成 wpa_supplicant 配置"
 info "生成配置文件: ${WPA_CONF}"
 
 if command -v wpa_passphrase &>/dev/null; then
-    WPA_PSK_BLOCK=$(wpa_passphrase "$SSID" "$PSK" 2>/dev/null)
+    # 删除 wpa_passphrase 输出中的 "#psk=明文" 注释行, 避免明文密码落盘
+    WPA_PSK_BLOCK=$(wpa_passphrase "$SSID" "$PSK" | sed '/^[[:space:]]*#psk=/d')
 else
+    warn "wpa_passphrase 不可用, 将以明文 psk 写入配置 (权限 600)"
     WPA_PSK_BLOCK=$(printf 'network={\n    ssid="%s"\n    psk="%s"\n}' "$SSID" "$PSK")
 fi
 
 mkdir -p /etc/wpa_supplicant 2>/dev/null || true
+# 先以 600 权限创建文件, 再写入, 避免默认 umask 下的可读窗口
+rm -f "$WPA_CONF"
+install -m 600 /dev/null "$WPA_CONF"
 cat > "$WPA_CONF" <<EOF
 # WiFi 连接配置 — 由 deploy.sh 自动生成
 # 生成时间: $(date '+%Y-%m-%d %H:%M:%S')
@@ -258,22 +287,31 @@ fi
 
 ok "WiFi 网关: ${WIFI_GW}"
 
-ip route show default 2>/dev/null | while read line; do
-    iface=$(echo "$line" | awk '{print $5}')
-    if [ "$iface" != "${WIFI_IFACE}" ]; then
-        ip route del default dev "$iface" 2>/dev/null || true
-    fi
-done
-
+# 先确保 WiFi 默认路由存在 (metric 100, 与既有路由共存, 不先删旧路由)
 if ip route show default dev ${WIFI_IFACE} 2>/dev/null | grep -q default; then
     ok "默认路由已存在 (通过 ${WIFI_IFACE})"
 else
-    info "添加默认路由 via ${WIFI_GW} dev ${WIFI_IFACE} ..."
-    if ip route add default via ${WIFI_GW} dev ${WIFI_IFACE} 2>/dev/null; then
+    info "添加默认路由 via ${WIFI_GW} dev ${WIFI_IFACE} (metric 100) ..."
+    if ip route add default via ${WIFI_GW} dev ${WIFI_IFACE} metric 100 2>/dev/null; then
         ok "默认路由添加成功"
     else
         warn "添加默认路由失败 (可能已存在)"
     fi
+fi
+
+# 验证 WiFi 网关确实可达后, 才移除其他接口的默认路由 (防止误删有线路由导致 SSH 失联)
+if ping -c 2 -W 3 -I ${WIFI_IFACE} ${WIFI_GW} &>/dev/null; then
+    ok "WiFi 网关连通性验证通过, 切换默认路由到 ${WIFI_IFACE}"
+    ip -o route show default 2>/dev/null | while read -r line; do
+        iface=$(echo "$line" | awk '{for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}')
+        if [ -n "$iface" ] && [ "$iface" != "${WIFI_IFACE}" ]; then
+            info "移除 ${iface} 上的默认路由"
+            ip route del default dev "$iface" 2>/dev/null || true
+        fi
+    done
+else
+    warn "WiFi 网关 ${WIFI_GW} 不可达, 保留原有默认路由 (避免 SSH 失联)"
+    warn "WiFi 恢复后可手动切换: sudo ip route del default dev <有线接口>"
 fi
 
 # ============================================================
@@ -357,12 +395,18 @@ if [ -z "$WIFI_GW" ]; then
 fi
 [ -z "$WIFI_GW" ] && exit 1
 
+# 先添加 WiFi 默认路由 (metric 100), 验证网关可达后才移除其他默认路由
 if ! ip route show default dev ${WIFI_IFACE} 2>/dev/null | grep -q default; then
-    ip route show default 2>/dev/null | while read line; do
-        iface=$(echo "$line" | awk '{print $5}')
-        [ "$iface" != "${WIFI_IFACE}" ] && ip route del default dev "$iface" 2>/dev/null || true
+    ip route add default via ${WIFI_GW} dev ${WIFI_IFACE} metric 100 2>/dev/null || true
+fi
+
+if ping -c 2 -W 3 -I ${WIFI_IFACE} ${WIFI_GW} &>/dev/null; then
+    ip -o route show default 2>/dev/null | while read -r line; do
+        iface=$(echo "$line" | awk '{for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}')
+        if [ -n "$iface" ] && [ "$iface" != "${WIFI_IFACE}" ]; then
+            ip route del default dev "$iface" 2>/dev/null || true
+        fi
     done
-    ip route add default via ${WIFI_GW} dev ${WIFI_IFACE} 2>/dev/null || true
 fi
 
 if systemctl is-active systemd-resolved &>/dev/null && command -v resolvconf &>/dev/null; then

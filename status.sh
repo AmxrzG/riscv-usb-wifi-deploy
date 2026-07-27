@@ -5,7 +5,9 @@
 # 用法: sudo ./status.sh
 # ============================================================
 
-set -Eeuo pipefail
+# 注意: 诊断脚本必须在各种异常状态下 (wpa 未运行/无接口/无 DNS) 都能完整跑完,
+# 因此不启用 -e / pipefail, 仅保留 -u 防止未定义变量
+set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "${SCRIPT_DIR}/lib/wifi_common.sh"
@@ -135,7 +137,8 @@ fi
 info "DNS 配置 (/etc/resolv.conf):"
 if [ -f /etc/resolv.conf ]; then
     grep -E "^nameserver" /etc/resolv.conf 2>/dev/null | while read line; do echo "    ${line}"; done
-    DNS_COUNT=$(grep -cE "^nameserver" /etc/resolv.conf 2>/dev/null || echo 0)
+    DNS_COUNT=$(grep -cE "^nameserver" /etc/resolv.conf 2>/dev/null || true)
+    DNS_COUNT=${DNS_COUNT:-0}
     if [ "$DNS_COUNT" -eq 0 ]; then
         err "无 nameserver 条目!"
     fi
@@ -240,13 +243,25 @@ TOTAL_OK=0
 TOTAL_WARN=0
 TOTAL_FAIL=0
 
-[ -n "$WIFI_IFACE" ] && ((TOTAL_OK++)) || ((TOTAL_FAIL++))
-echo "$LSMOD_CACHE" | grep -q 8188eu && ((TOTAL_OK++)) || ((TOTAL_FAIL++))
-[ -n "${IP_ADDR:-}" ] && ((TOTAL_OK++)) || ((TOTAL_WARN++))
-[ -n "$DEFAULT_GW" ] && ((TOTAL_OK++)) || ((TOTAL_WARN++))
-[ -n "${SSID:-}" ] && ((TOTAL_OK++)) || ((TOTAL_WARN++))
-ping -c 1 -W 3 8.8.8.8 &>/dev/null && ((TOTAL_OK++)) || ((TOTAL_FAIL++))
-ping -c 1 -W 3 baidu.com &>/dev/null && ((TOTAL_OK++)) || ((TOTAL_WARN++))
+# 注意: 不使用 "cond && ((X++)) || ((Y++))" 写法 —
+# 后缀自增在值为 0 时返回码为 1, 会导致 || 分支被误执行且计数错误
+count_check() {  # 用法: count_check <ok|warn|fail 条件结果> <失败时级别 warn|fail>
+    if [ "$1" = "0" ]; then
+        TOTAL_OK=$((TOTAL_OK + 1))
+    elif [ "$2" = "warn" ]; then
+        TOTAL_WARN=$((TOTAL_WARN + 1))
+    else
+        TOTAL_FAIL=$((TOTAL_FAIL + 1))
+    fi
+}
+
+[ -n "$WIFI_IFACE" ];                          count_check $? fail
+echo "$LSMOD_CACHE" | grep -q 8188eu;          count_check $? fail
+[ -n "${IP_ADDR:-}" ];                         count_check $? warn
+[ -n "$DEFAULT_GW" ];                          count_check $? warn
+[ -n "${SSID:-}" ];                            count_check $? warn
+ping -c 1 -W 3 8.8.8.8 &>/dev/null;            count_check $? fail
+ping -c 1 -W 3 baidu.com &>/dev/null;          count_check $? warn
 
 echo -e "  ${GREEN}通过: ${TOTAL_OK}${NC}  ${YELLOW}警告: ${TOTAL_WARN}${NC}  ${RED}失败: ${TOTAL_FAIL}${NC}"
 echo ""
