@@ -70,7 +70,7 @@ else
         ok "8188eu 驱动加载成功"
     else
         warn "modprobe 失败, 尝试 insmod ..."
-        KO_FILE=$(find /lib/modules/$(uname -r) -name "8188eu.ko*" 2>/dev/null | head -1)
+        KO_FILE=$(find "/lib/modules/$(uname -r)" -name "8188eu.ko*" 2>/dev/null | head -1)
         if [ -n "$KO_FILE" ]; then
             if insmod "$KO_FILE" 2>/dev/null; then
                 ok "insmod ${KO_FILE} 成功"
@@ -104,7 +104,7 @@ step "2/10 — NetworkManager 解除 WiFi 设备管理"
 if command -v nmcli &>/dev/null; then
     if systemctl is-active NetworkManager &>/dev/null; then
         info "设置 NM 不管理 ${WIFI_IFACE} ..."
-        nmcli device set ${WIFI_IFACE} managed no 2>/dev/null && ok "已设置 unmanaged" || warn "设置 unmanaged 失败 (可忽略)"
+        nmcli device set "${WIFI_IFACE}" managed no 2>/dev/null && ok "已设置 unmanaged" || warn "设置 unmanaged 失败 (可忽略)"
 
         NM_CONF_DIR="/etc/NetworkManager/conf.d"
         mkdir -p "$NM_CONF_DIR" 2>/dev/null || true
@@ -125,10 +125,10 @@ fi
 # ============================================================
 step "3/10 — 启动 WiFi 接口"
 
-ip link set ${WIFI_IFACE} down 2>/dev/null || true
+ip link set "${WIFI_IFACE}" down 2>/dev/null || true
 sleep 1
 
-if ip link set ${WIFI_IFACE} up 2>/dev/null; then
+if ip link set "${WIFI_IFACE}" up 2>/dev/null; then
     ok "接口 ${WIFI_IFACE} 已启动"
 else
     die "接口 ${WIFI_IFACE} 启动失败"
@@ -176,7 +176,7 @@ ok "配置文件已生成 (权限 600)"
 step "5/10 — 启动 wpa_supplicant"
 
 # 优先用 wpa_cli 优雅终止本接口的 wpa_supplicant, 避免 pgrep -f 误杀无关进程
-wpa_cli -i ${WIFI_IFACE} terminate &>/dev/null || true
+wpa_cli -i "${WIFI_IFACE}" terminate &>/dev/null || true
 sleep 1
 # 兜底: 精确匹配 "-i <iface>" 参数的残留进程
 WPA_PIDS=$(pgrep -f -- "wpa_supplicant.*-i[ =]${WIFI_IFACE}\b" 2>/dev/null || true)
@@ -219,7 +219,7 @@ fi
 info "等待 WiFi 关联 ..."
 ASSOCIATED=false
 for i in $(seq 1 30); do
-    if timeout 3 wpa_cli -i ${WIFI_IFACE} status 2>/dev/null | grep -q "wpa_state=COMPLETED"; then
+    if timeout 3 wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | grep -q "wpa_state=COMPLETED"; then
         ASSOCIATED=true
         break
     fi
@@ -230,8 +230,8 @@ echo ""
 
 if $ASSOCIATED; then
     ok "WiFi 已关联成功"
-    BSSID=$(wpa_cli -i ${WIFI_IFACE} status 2>/dev/null | awk -F= '/bssid=/{print $2}')
-    FREQ=$(wpa_cli -i ${WIFI_IFACE} status 2>/dev/null | awk -F= '/freq=/{print $2}')
+    BSSID=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/bssid=/{print $2}')
+    FREQ=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/freq=/{print $2}')
     info "BSSID: ${BSSID:-N/A} | 频率: ${FREQ:-N/A} MHz"
 else
     warn "30 秒内未完成关联, 继续 DHCP 尝试 ..."
@@ -249,7 +249,7 @@ else
     die "未找到可用的 DHCP 客户端 (dhclient / dhcpcd / udhcpc), 请安装其一"
 fi
 
-IP_ADDR=$(ip -4 addr show ${WIFI_IFACE} 2>/dev/null | awk '/inet /{print $2}')
+IP_ADDR=$(ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | awk '/inet /{print $2}')
 if [ -n "$IP_ADDR" ]; then
     ok "IP 地址: ${IP_ADDR}"
 else
@@ -263,10 +263,10 @@ step "7/10 — 配置默认路由"
 
 sleep 2
 
-WIFI_GW=$(ip route show dev ${WIFI_IFACE} 2>/dev/null | awk '/default/{print $3; exit}')
+WIFI_GW=$(ip route show dev "${WIFI_IFACE}" 2>/dev/null | awk '/default/{print $3; exit}')
 
 if [ -z "$WIFI_GW" ]; then
-    for lease_file in /var/lib/dhcp/dhclient.${WIFI_IFACE}.leases /var/lib/NetworkManager/dhclient-*.lease; do
+    for lease_file in "/var/lib/dhcp/dhclient.${WIFI_IFACE}.leases" /var/lib/NetworkManager/dhclient-*.lease; do
         if [ -f "$lease_file" ]; then
             WIFI_GW=$(awk '/option routers/{gsub(/[,;]/, "", $3); print $3; exit}' "$lease_file" 2>/dev/null)
             [ -n "$WIFI_GW" ] && break
@@ -282,11 +282,11 @@ fi
 ok "WiFi 网关: ${WIFI_GW}"
 
 # 先确保 WiFi 默认路由存在 (metric 100, 与既有路由共存, 不先删旧路由)
-if ip route show default dev ${WIFI_IFACE} 2>/dev/null | grep -q default; then
+if ip route show default dev "${WIFI_IFACE}" 2>/dev/null | grep -q default; then
     ok "默认路由已存在 (通过 ${WIFI_IFACE})"
 else
     info "添加默认路由 via ${WIFI_GW} dev ${WIFI_IFACE} (metric 100) ..."
-    if ip route add default via ${WIFI_GW} dev ${WIFI_IFACE} metric 100 2>/dev/null; then
+    if ip route add default via "${WIFI_GW}" dev "${WIFI_IFACE}" metric 100 2>/dev/null; then
         ok "默认路由添加成功"
     else
         warn "添加默认路由失败 (可能已存在)"
@@ -294,7 +294,7 @@ else
 fi
 
 # 验证 WiFi 网关确实可达后, 才移除其他接口的默认路由 (防止误删有线路由导致 SSH 失联)
-if ping -c 2 -W 3 -I ${WIFI_IFACE} ${WIFI_GW} &>/dev/null; then
+if ping -c 2 -W 3 -I "${WIFI_IFACE}" "${WIFI_GW}" &>/dev/null; then
     ok "WiFi 网关连通性验证通过, 切换默认路由到 ${WIFI_IFACE}"
     ip -o route show default 2>/dev/null | while read -r line; do
         iface=$(echo "$line" | awk '{for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}')
@@ -324,7 +324,8 @@ fi
 write_resolv_conf "${WIFI_GW}" "${WIFI_IFACE}"
 
 ok "DNS 已更新:"
-for ns in ${WIFI_GW} ${DNS_SERVERS}; do
+# 此处 DNS_SERVERS 有意不加引号: 按空格分词遍历多个 DNS
+for ns in "${WIFI_GW}" ${DNS_SERVERS}; do
     info "  nameserver ${ns}"
 done
 
@@ -355,13 +356,13 @@ done
 [ -z "$WIFI_IFACE" ] && exit 1
 
 for i in $(seq 1 30); do
-    ip -4 addr show ${WIFI_IFACE} 2>/dev/null | grep -q "inet " && break
+    ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | grep -q "inet " && break
     sleep 1
 done
 
-WIFI_GW=$(ip route show dev ${WIFI_IFACE} 2>/dev/null | awk '/default/{print $3; exit}')
+WIFI_GW=$(ip route show dev "${WIFI_IFACE}" 2>/dev/null | awk '/default/{print $3; exit}')
 if [ -z "$WIFI_GW" ]; then
-    IP_CIDR=$(ip -4 addr show ${WIFI_IFACE} 2>/dev/null | awk '/inet /{print $2; exit}')
+    IP_CIDR=$(ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | awk '/inet /{print $2; exit}')
     IP_ADDR="${IP_CIDR%%/*}"
     PREFIX="${IP_CIDR##*/}"
     if [[ "$PREFIX" =~ ^[0-9]+$ ]] && [ -n "$IP_ADDR" ]; then
@@ -377,11 +378,11 @@ fi
 [ -z "$WIFI_GW" ] && exit 1
 
 # 先添加 WiFi 默认路由 (metric 100), 验证网关可达后才移除其他默认路由
-if ! ip route show default dev ${WIFI_IFACE} 2>/dev/null | grep -q default; then
-    ip route add default via ${WIFI_GW} dev ${WIFI_IFACE} metric 100 2>/dev/null || true
+if ! ip route show default dev "${WIFI_IFACE}" 2>/dev/null | grep -q default; then
+    ip route add default via "${WIFI_GW}" dev "${WIFI_IFACE}" metric 100 2>/dev/null || true
 fi
 
-if ping -c 2 -W 3 -I ${WIFI_IFACE} ${WIFI_GW} &>/dev/null; then
+if ping -c 2 -W 3 -I "${WIFI_IFACE}" "${WIFI_GW}" &>/dev/null; then
     ip -o route show default 2>/dev/null | while read -r line; do
         iface=$(echo "$line" | awk '{for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}')
         if [ -n "$iface" ] && [ "$iface" != "${WIFI_IFACE}" ]; then
@@ -391,7 +392,7 @@ if ping -c 2 -W 3 -I ${WIFI_IFACE} ${WIFI_GW} &>/dev/null; then
 fi
 
 if systemctl is-active systemd-resolved &>/dev/null && command -v resolvconf &>/dev/null; then
-    printf 'nameserver %s\nnameserver 114.114.114.114\nnameserver 8.8.8.8\n' "${WIFI_GW}" | resolvconf -a ${WIFI_IFACE} 2>/dev/null || true
+    printf 'nameserver %s\nnameserver 114.114.114.114\nnameserver 8.8.8.8\n' "${WIFI_GW}" | resolvconf -a "${WIFI_IFACE}" 2>/dev/null || true
 else
     # /etc/resolv.conf 为 symlink 时先移除, 避免写穿到 /run 而重启失效
     [ -L /etc/resolv.conf ] && rm -f /etc/resolv.conf
@@ -459,7 +460,7 @@ else
 fi
 
 systemctl daemon-reload 2>/dev/null && ok "systemctl daemon-reload 完成" || warn "daemon-reload 失败"
-systemctl enable ${SYSTEMD_SERVICE} 2>/dev/null && ok "开机自启已启用" || warn "enable 失败"
+systemctl enable "${SYSTEMD_SERVICE}" 2>/dev/null && ok "开机自启已启用" || warn "enable 失败"
 
 # ============================================================
 # 步骤 10: 验证连通性
@@ -467,7 +468,7 @@ systemctl enable ${SYSTEMD_SERVICE} 2>/dev/null && ok "开机自启已启用" ||
 step "10/10 — 验证连通性"
 
 echo -n "  "
-if ping -c 3 -W 5 ${WIFI_GW} &>/dev/null; then
+if ping -c 3 -W 5 "${WIFI_GW}" &>/dev/null; then
     ok "网关 ${WIFI_GW} 可达"
 else
     err "网关 ${WIFI_GW} 不可达"

@@ -44,7 +44,7 @@ else
         warn "模块存在于系统中，可尝试: sudo modprobe 8188eu"
     else
         err "模块不在 modprobe 搜索路径中，可能需要编译安装"
-        FOUND_KO=$(find /lib/modules/$(uname -r) -name "8188eu.ko*" 2>/dev/null | head -1)
+        FOUND_KO=$(find "/lib/modules/$(uname -r)" -name "8188eu.ko*" 2>/dev/null | head -1)
         if [ -n "$FOUND_KO" ]; then
             info "找到 .ko 文件: ${FOUND_KO}"
             warn "可尝试: sudo insmod ${FOUND_KO}"
@@ -58,7 +58,7 @@ fi
 header "3. WiFi 接口状态"
 
 if [ -n "$WIFI_IFACE" ]; then
-    IFSTATE=$(cat /sys/class/net/${WIFI_IFACE}/operstate 2>/dev/null || echo "UNKNOWN")
+    IFSTATE=$(cat "/sys/class/net/${WIFI_IFACE}/operstate" 2>/dev/null || echo "UNKNOWN")
     if [ "$IFSTATE" = "up" ]; then
         ok "接口状态: UP"
     elif [ "$IFSTATE" = "down" ]; then
@@ -67,38 +67,38 @@ if [ -n "$WIFI_IFACE" ]; then
         err "接口状态: ${IFSTATE}"
     fi
 
-    IP_ADDR=$(ip -4 addr show ${WIFI_IFACE} 2>/dev/null | awk '/inet /{print $2}')
+    IP_ADDR=$(ip -4 addr show "${WIFI_IFACE}" 2>/dev/null | awk '/inet /{print $2}')
     if [ -n "$IP_ADDR" ]; then
         ok "IP 地址: ${IP_ADDR}"
     else
         warn "未获取到 IP 地址"
     fi
 
-    BSSID=$(wpa_cli -i ${WIFI_IFACE} status 2>/dev/null | awk -F= '/bssid=/{print $2}')
-    FREQ=$(wpa_cli -i ${WIFI_IFACE} status 2>/dev/null | awk -F= '/freq=/{print $2}')
+    BSSID=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/bssid=/{print $2}')
+    FREQ=$(wpa_cli -i "${WIFI_IFACE}" status 2>/dev/null | awk -F= '/freq=/{print $2}')
     info "BSSID: ${BSSID:-N/A} | 频率: ${FREQ:-N/A} MHz"
 
-    MAC_ADDR=$(ip link show ${WIFI_IFACE} 2>/dev/null | awk '/link\/ether/{print $2}')
+    MAC_ADDR=$(ip link show "${WIFI_IFACE}" 2>/dev/null | awk '/link\/ether/{print $2}')
     info "MAC 地址: ${MAC_ADDR:-N/A}"
 
     if command -v iwconfig &>/dev/null; then
         info "iwconfig 链路信息:"
-        iwconfig ${WIFI_IFACE} 2>/dev/null | while read line; do echo "    ${line}"; done
+        iwconfig "${WIFI_IFACE}" 2>/dev/null | while read -r line; do echo "    ${line}"; done
     fi
 
     if command -v iw &>/dev/null; then
         info "iw 连接信息:"
-        IW_INFO=$(iw dev ${WIFI_IFACE} info 2>/dev/null)
+        IW_INFO=$(iw dev "${WIFI_IFACE}" info 2>/dev/null)
         if [ -n "$IW_INFO" ]; then
-            echo "$IW_INFO" | while read line; do echo "    ${line}"; done
+            echo "$IW_INFO" | while read -r line; do echo "    ${line}"; done
         else
             echo "    (无连接信息)"
         fi
 
-        SSID=$(iw dev ${WIFI_IFACE} link 2>/dev/null | awk '/SSID/{for(i=3;i<=NF;i++) printf $i" "; print ""}' | xargs)
+        SSID=$(iw dev "${WIFI_IFACE}" link 2>/dev/null | awk '/SSID/{for(i=3;i<=NF;i++) printf $i" "; print ""}' | xargs)
         if [ -n "$SSID" ]; then
             ok "当前连接 SSID: ${SSID}"
-            SIGNAL=$(iw dev ${WIFI_IFACE} link 2>/dev/null | awk '/signal:/{print $2" "$3}')
+            SIGNAL=$(iw dev "${WIFI_IFACE}" link 2>/dev/null | awk '/signal:/{print $2" "$3}')
             info "信号强度: ${SIGNAL:-N/A}"
         else
             warn "未连接到任何 AP"
@@ -121,22 +121,22 @@ else
 fi
 
 if [ -n "$WIFI_IFACE" ]; then
-    WIFI_GW=$(ip route show dev ${WIFI_IFACE} 2>/dev/null | awk '/default/{print $3; exit}')
+    WIFI_GW=$(ip route show dev "${WIFI_IFACE}" 2>/dev/null | awk '/default/{print $3; exit}')
     if [ -n "$WIFI_GW" ]; then
         ok "WiFi 网关: ${WIFI_GW}"
     else
         warn "WiFi 接口无默认路由"
     fi
-    WIFI_ROUTES=$(ip route show dev ${WIFI_IFACE} 2>/dev/null)
+    WIFI_ROUTES=$(ip route show dev "${WIFI_IFACE}" 2>/dev/null)
     if [ -n "$WIFI_ROUTES" ]; then
         info "WiFi 路由表:"
-        echo "$WIFI_ROUTES" | while read line; do echo "    ${line}"; done
+        echo "$WIFI_ROUTES" | while read -r line; do echo "    ${line}"; done
     fi
 fi
 
 info "DNS 配置 (/etc/resolv.conf):"
 if [ -f /etc/resolv.conf ]; then
-    grep -E "^nameserver" /etc/resolv.conf 2>/dev/null | while read line; do echo "    ${line}"; done
+    grep -E "^nameserver" /etc/resolv.conf 2>/dev/null | while read -r line; do echo "    ${line}"; done
     DNS_COUNT=$(grep -cE "^nameserver" /etc/resolv.conf 2>/dev/null || true)
     DNS_COUNT=${DNS_COUNT:-0}
     if [ "$DNS_COUNT" -eq 0 ]; then
@@ -167,7 +167,7 @@ fi
 
 if [ -n "$DEFAULT_GW" ]; then
     echo -n "  ping 网关 ${DEFAULT_GW} (3次, 2秒超时): "
-    if ping -c 3 -W 2 ${DEFAULT_GW} &>/dev/null; then
+    if ping -c 3 -W 2 "${DEFAULT_GW}" &>/dev/null; then
         ok "网关可达"
     else
         err "网关不可达"
@@ -187,7 +187,7 @@ if command -v nmcli &>/dev/null; then
         NM_DEV_STATUS=$(nmcli device status 2>/dev/null | grep -E "^${WIFI_IFACE}\s" | awk -F'  +' '{for(i=1;i<=NF;i++) printf $i" | "; print ""}')
         if [ -n "$NM_DEV_STATUS" ]; then
             info "NM 设备状态: ${NM_DEV_STATUS}"
-            NM_MANAGED=$(nmcli device show ${WIFI_IFACE} 2>/dev/null | awk '/GENERAL.NM-MANAGED/{print $2}')
+            NM_MANAGED=$(nmcli device show "${WIFI_IFACE}" 2>/dev/null | awk '/GENERAL.NM-MANAGED/{print $2}')
             if [ "$NM_MANAGED" = "yes" ]; then
                 warn "WiFi 设备被 NetworkManager 管理 (可能与 wpa_supplicant 冲突)"
             else
@@ -217,7 +217,7 @@ header "7. wpa_supplicant 进程"
 WPA_PID=$(pgrep -f wpa_supplicant 2>/dev/null | head -1)
 if [ -n "$WPA_PID" ]; then
     ok "wpa_supplicant 正在运行 (PID: ${WPA_PID})"
-    WPA_CMD=$(ps -p ${WPA_PID} -o args= 2>/dev/null)
+    WPA_CMD=$(ps -p "${WPA_PID}" -o args= 2>/dev/null)
     info "启动命令: ${WPA_CMD}"
 else
     warn "wpa_supplicant 未运行"
@@ -227,7 +227,7 @@ WPA_CONF="/etc/wpa_supplicant/wpa_wifi.conf"
 if [ -f "$WPA_CONF" ]; then
     ok "配置文件存在: ${WPA_CONF}"
     info "配置内容 (SSID 部分):"
-    grep -E "^(network|ssid|psk|#psk)" "$WPA_CONF" 2>/dev/null | sed -E 's/(#?psk=).*/\1***/' | while read line; do
+    grep -E "^(network|ssid|psk|#psk)" "$WPA_CONF" 2>/dev/null | sed -E 's/(#?psk=).*/\1***/' | while read -r line; do
         echo "    ${line}"
     done
 else
@@ -255,13 +255,13 @@ count_check() {  # 用法: count_check <ok|warn|fail 条件结果> <失败时级
     fi
 }
 
-[ -n "$WIFI_IFACE" ];                          count_check $? fail
-echo "$LSMOD_CACHE" | grep -q 8188eu;          count_check $? fail
-[ -n "${IP_ADDR:-}" ];                         count_check $? warn
-[ -n "$DEFAULT_GW" ];                          count_check $? warn
-[ -n "${SSID:-}" ];                            count_check $? warn
-ping -c 1 -W 3 8.8.8.8 &>/dev/null;            count_check $? fail
-ping -c 1 -W 3 baidu.com &>/dev/null;          count_check $? warn
+[ -n "$WIFI_IFACE" ];                          count_check "$?" fail
+echo "$LSMOD_CACHE" | grep -q 8188eu;          count_check "$?" fail
+[ -n "${IP_ADDR:-}" ];                         count_check "$?" warn
+[ -n "$DEFAULT_GW" ];                          count_check "$?" warn
+[ -n "${SSID:-}" ];                            count_check "$?" warn
+ping -c 1 -W 3 8.8.8.8 &>/dev/null;            count_check "$?" fail
+ping -c 1 -W 3 baidu.com &>/dev/null;          count_check "$?" warn
 
 echo -e "  ${GREEN}通过: ${TOTAL_OK}${NC}  ${YELLOW}警告: ${TOTAL_WARN}${NC}  ${RED}失败: ${TOTAL_FAIL}${NC}"
 echo ""

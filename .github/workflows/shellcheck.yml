@@ -1,4 +1,4 @@
-name: ShellCheck
+name: CI
 
 on:
   push:
@@ -16,14 +16,23 @@ jobs:
 
       - name: Run shellcheck on all shell scripts
         run: |
-          # 静态检查全部 .sh 脚本 (含 lib)
-          # --severity=error: 仅在真正的错误上失败, 风格/info 告警不阻断 CI
+          # 静态检查全部 .sh 脚本 (含 lib 与 tests)
+          # --severity=warning: 引号已全量规范化, 收紧到 warning 级别
           # SC1091: source 的外部文件在 CI 环境不存在, 忽略
-          shellcheck -x --severity=error -e SC1091 \
-            deploy.sh status.sh setup.sh uninstall.sh lib/wifi_common.sh
+          # SC2015: A && B || C 模式在本仓库为受控用法 (B 为 ok/info 输出), 忽略
+          shellcheck -x --severity=warning -e SC1091,SC2015 \
+            deploy.sh status.sh setup.sh uninstall.sh lib/wifi_common.sh tests/run_tests.sh
 
       - name: Bash syntax check
         run: |
-          for f in deploy.sh status.sh setup.sh uninstall.sh lib/wifi_common.sh; do
+          for f in deploy.sh status.sh setup.sh uninstall.sh lib/wifi_common.sh tests/run_tests.sh; do
             bash -n "$f"
           done
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: bash tests/run_tests.sh
