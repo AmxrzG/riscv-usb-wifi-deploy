@@ -1,0 +1,6 @@
+c:\郭昊昱文件\riscV创新大赛\riscv-usb-wifi-deploy\tests\run_tests.sh
+c:\郭昊昱文件\riscV创新大赛\riscv-usb-wifi-deploy\lib\wifi_common.sh
+c:\郭昊昱文件\riscV创新大赛\riscv-usb-wifi-deploy\setup.sh
+c:\郭昊昱文件\riscV创新大赛\riscv-usb-wifi-deploy\status.sh
+c:\郭昊昱文件\riscV创新大赛\riscv-usb-wifi-deploy\deploy.sh
+c:\郭昊昱文件\riscV创新大赛\riscv-usb-wifi-deploy\uninstall.sh

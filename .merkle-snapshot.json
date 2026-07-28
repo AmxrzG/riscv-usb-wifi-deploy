@@ -1,0 +1,112 @@
+{
+  "rootHash": "ab6aac44fed447f3cb5dafffb580fb113458f89e38c05746fac13d6cd65c839c",
+  "timestamp": 1785124099519,
+  "fileCount": 6,
+  "files": [
+    {
+      "path": "deploy.sh",
+      "hash": "fbca37fc5ecf2637e6ac0df5c7d533d341a83abf295e609b6923d3adb2d587d8",
+      "size": 17676,
+      "modified": 1785123883552.0823
+    },
+    {
+      "path": "setup.sh",
+      "hash": "37fa80db2171c530099c48c4fcc645544292256be66b40fe3287b7565b1f8742",
+      "size": 7698,
+      "modified": 1785123408919.7866
+    },
+    {
+      "path": "status.sh",
+      "hash": "ea1fbe54a1453dbda4d321b369b4488260eb4613983c904af1ff35f1acda6808",
+      "size": 9596,
+      "modified": 1785123535093.0535
+    },
+    {
+      "path": "uninstall.sh",
+      "hash": "93501be1793d3f1e7f2ac11db472050297fe9c8990f70a793314cb84d0840a64",
+      "size": 3435,
+      "modified": 1785122289731.032
+    },
+    {
+      "path": "tests\\run_tests.sh",
+      "hash": "da50067d0dc51f88fd61e82626c6cd807cfe8c617072c58895556120d5a822d2",
+      "size": 7935,
+      "modified": 1785122371390.7876
+    },
+    {
+      "path": "lib\\wifi_common.sh",
+      "hash": "34ff210a7468ddd49ea5bd13d530ceed99e5f04f7c5eb1c8b94eff5c0341bfcd",
+      "size": 7936,
+      "modified": 1785123461770.565
+    }
+  ],
+  "tree": {
+    "hash": "ab6aac44fed447f3cb5dafffb580fb113458f89e38c05746fac13d6cd65c839c",
+    "left": {
+      "hash": "d9b13b5da3e166aa682e0ee59a8572265b47d9a4a8ec0cc5ff390f48e2aa5ddb",
+      "left": {
+        "hash": "13314c95ebda3c6f232b57a8b8a5660f5d3ccd78cc7eb142723e26dc517cb32a",
+        "left": {
+          "hash": "fbca37fc5ecf2637e6ac0df5c7d533d341a83abf295e609b6923d3adb2d587d8",
+          "file": {
+            "path": "deploy.sh",
+            "hash": "fbca37fc5ecf2637e6ac0df5c7d533d341a83abf295e609b6923d3adb2d587d8",
+            "size": 17676,
+            "modified": 1785123883552.0823
+          }
+        },
+        "right": {
+          "hash": "34ff210a7468ddd49ea5bd13d530ceed99e5f04f7c5eb1c8b94eff5c0341bfcd",
+          "file": {
+            "path": "lib\\wifi_common.sh",
+            "hash": "34ff210a7468ddd49ea5bd13d530ceed99e5f04f7c5eb1c8b94eff5c0341bfcd",
+            "size": 7936,
+            "modified": 1785123461770.565
+          }
+        }
+      },
+      "right": {
+        "hash": "ca9c7b12f5ba4163b3b0a0073dd9274008046dd4794ac130e183a1b176e3b913",
+        "left": {
+          "hash": "37fa80db2171c530099c48c4fcc645544292256be66b40fe3287b7565b1f8742",
+          "file": {
+            "path": "setup.sh",
+            "hash": "37fa80db2171c530099c48c4fcc645544292256be66b40fe3287b7565b1f8742",
+            "size": 7698,
+            "modified": 1785123408919.7866
+          }
+        },
+        "right": {
+          "hash": "ea1fbe54a1453dbda4d321b369b4488260eb4613983c904af1ff35f1acda6808",
+          "file": {
+            "path": "status.sh",
+            "hash": "ea1fbe54a1453dbda4d321b369b4488260eb4613983c904af1ff35f1acda6808",
+            "size": 9596,
+            "modified": 1785123535093.0535
+          }
+        }
+      }
+    },
+    "right": {
+      "hash": "0ab42af570cbc35883dfdf42b6a228afc0aaf03898896545224e4bfad88d3e50",
+      "left": {
+        "hash": "da50067d0dc51f88fd61e82626c6cd807cfe8c617072c58895556120d5a822d2",
+        "file": {
+          "path": "tests\\run_tests.sh",
+          "hash": "da50067d0dc51f88fd61e82626c6cd807cfe8c617072c58895556120d5a822d2",
+          "size": 7935,
+          "modified": 1785122371390.7876
+        }
+      },
+      "right": {
+        "hash": "93501be1793d3f1e7f2ac11db472050297fe9c8990f70a793314cb84d0840a64",
+        "file": {
+          "path": "uninstall.sh",
+          "hash": "93501be1793d3f1e7f2ac11db472050297fe9c8990f70a793314cb84d0840a64",
+          "size": 3435,
+          "modified": 1785122289731.032
+        }
+      }
+    }
+  }
+}
